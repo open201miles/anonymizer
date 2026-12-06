@@ -102,7 +102,7 @@ Paketveröffentlichung (Wheel/Twine) bleibt davon getrennt offen.
 | NER-Anker-Prinzip + Mehrwort-/Oberflächen-Härtung (0.2.3–0.2.5) | grün in BEIDEN Umgebungen — End-to-End-Realcheck gegen die vollständige synthetische Referenzakte (RUN2): kein Fehlklassen-Token ("Grob", "Umgang", "Klettverschlüsse", "Landkreises", "Einrichtungsangaben", "Begleitung", "Handlauf", "Zähneputzen", "Anziehen", "Essen", "Kurze Notiz") BESTAETIGT (destruktiv ersetzt); Profil-Mapping korrekt (Kim, Beispiel, Kim Beispiel + fiktive Drittpersonen); alle Fehlklassen-Phrasen wörtlich unverändert im anonymisierten Output |
 | README Legal-/DSGVO-Abschnitt | grün seit 2026-07-23 — „Rechtlicher Rahmen und Verantwortung" (DSGVO, § 203 StGB, englische Kurzfassung) |
 | README Modellversions-Sensitivität | grün seit 2026-07-23 — empfohlene/getestete Version, `en_core_web_lg`-Risikohinweis, Versions-Pin-Kommentar in `pyproject.toml` |
-| Öffentliche Sichtbarkeit | erledigt — Repository seit 2026-07-24 öffentlich unter `ellmos-ai/anonymizer` |
+| Öffentliche Sichtbarkeit | erledigt — Repository seit 2026-07-24 öffentlich unter `open201miles/anonymizer` |
 | Versions-Tag / GitHub-Release | grün — `v0.3.0` gesetzt und gepusht (0.2.5 blieb ungetaggt, siehe Historie oben) |
 
 ## Bekannte Restpunkte

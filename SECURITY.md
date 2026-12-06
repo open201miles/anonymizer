@@ -16,7 +16,7 @@
 If you discover a security or privacy boundary issue, please report it privately and responsibly:
 
 1. **Do NOT open a public GitHub issue** for suspected vulnerabilities or data-leakage vectors.
-2. **Submit a private report via [GitHub Security Advisories](https://github.com/ellmos-ai/anonymizer/security/advisories/new).**
+2. **Submit a private report via [GitHub Security Advisories](https://github.com/open201miles/anonymizer/security/advisories/new).**
 3. **Strict Synthetic-Data Rule:** Reports must contain **exclusively synthetic examples**, affected versions, reproducible steps, and the expected security boundary. **Never** attach real client documents, plaintext identities, or `.schluessel.enc` keyfiles.
 
 ### Response & Remediation SLAs
@@ -41,7 +41,7 @@ If you discover a security or privacy boundary issue, please report it privately
 Sicherheits- oder Datenschutzlücken bitte ausschließlich vertraulich melden:
 
 1. **Kein öffentliches GitHub-Issue** für potenzielle Sicherheits- oder Datenschutzprobleme eröffnen.
-2. **Vertrauliche Meldung über [GitHub Private Vulnerability Reporting](https://github.com/ellmos-ai/anonymizer/security/advisories/new) einreichen.**
+2. **Vertrauliche Meldung über [GitHub Private Vulnerability Reporting](https://github.com/open201miles/anonymizer/security/advisories/new) einreichen.**
 3. **Strikte Synthetik-Regel:** Meldungen dürfen ausschließlich synthetische Beispiele, betroffene Versionen, reproduzierbare Schritte und die erwartete Schutzgrenze enthalten. **Niemals** echte Klientendaten, Originaldokumente oder `.schluessel.enc`-Schlüsseldateien anhängen.
 
 ### Verbindliche Reaktions- und Behebungsfristen (SLA)
