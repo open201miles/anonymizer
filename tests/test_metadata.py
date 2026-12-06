@@ -83,14 +83,14 @@ def test_pyproject_metadata_urls():
     assert pyproject_path.is_file()
     content = pyproject_path.read_text(encoding="utf-8")
 
-    assert 'Homepage = "https://github.com/ellmos-ai/anonymizer"' in content
-    assert 'Changelog = "https://github.com/ellmos-ai/anonymizer/blob/main/CHANGELOG.md"' in content
-    assert 'Security = "https://github.com/ellmos-ai/anonymizer/blob/main/SECURITY.md"' in content
+    assert 'Homepage = "https://github.com/open201miles/anonymizer"' in content
+    assert 'Changelog = "https://github.com/open201miles/anonymizer/blob/main/CHANGELOG.md"' in content
+    assert 'Security = "https://github.com/open201miles/anonymizer/blob/main/SECURITY.md"' in content
     assert '"Parent Organization" = "https://github.com/ellmos-ai"' in content
     assert '"Umbrella Ecosystem" = "https://github.com/open-bricks"' in content
-    assert '"Third-Party Licenses" = "https://github.com/ellmos-ai/anonymizer/blob/main/THIRD_PARTY_LICENSES.md"' in content
-    assert '"LLM Ready" = "https://raw.githubusercontent.com/ellmos-ai/anonymizer/main/llms.txt"' in content
-    assert '"German Documentation" = "https://github.com/ellmos-ai/anonymizer/blob/main/README_de.md"' in content
+    assert '"Third-Party Licenses" = "https://github.com/open201miles/anonymizer/blob/main/THIRD_PARTY_LICENSES.md"' in content
+    assert '"LLM Ready" = "https://raw.githubusercontent.com/open201miles/anonymizer/main/llms.txt"' in content
+    assert '"German Documentation" = "https://github.com/open201miles/anonymizer/blob/main/README_de.md"' in content
 
 
 def test_ci_workflows_hardening():
@@ -202,8 +202,8 @@ def test_badges_and_ci_workflow_links():
     readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     readme_de = (REPO_ROOT / "README_de.md").read_text(encoding="utf-8")
 
-    ci_badge = "https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml/badge.svg"
-    ci_workflow_url = "https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml"
+    ci_badge = "https://github.com/open201miles/anonymizer/actions/workflows/ci.yml/badge.svg"
+    ci_workflow_url = "https://github.com/open201miles/anonymizer/actions/workflows/ci.yml"
 
     assert ci_badge in readme_en, "CI badge missing in README.md"
     assert ci_badge in readme_de, "CI badge missing in README_de.md"
@@ -265,7 +265,7 @@ def test_security_policy_sla_and_private_reporting():
     content = security_file.read_text(encoding="utf-8")
 
     assert "0.3.1" in content
-    assert "https://github.com/ellmos-ai/anonymizer/security/advisories/new" in content
+    assert "https://github.com/open201miles/anonymizer/security/advisories/new" in content
     assert "INV-SLA-09" in content
     assert "INV-SLA-10" in content
     assert "48 hours" in content and "48 Stunden" in content

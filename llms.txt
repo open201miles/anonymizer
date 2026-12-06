@@ -2,7 +2,7 @@
 
 > Standalone, fail-closed Python module for local-first document pseudonymization (DOCX, XLSX, PDF, TXT, MD) with authenticated key encryption and spaCy-based Named Entity Recognition (NER).
 
-Canonical repository: https://github.com/ellmos-ai/anonymizer
+Canonical repository: https://github.com/open201miles/anonymizer
 License: MIT
 Language: Python
 Runtime: Python >= 3.10

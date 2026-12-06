@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](pyproject.toml)
-[![CI](https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml/badge.svg)](https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml)
+[![CI](https://github.com/open201miles/anonymizer/actions/workflows/ci.yml/badge.svg)](https://github.com/open201miles/anonymizer/actions/workflows/ci.yml)
 [![Pytest: 96 passed](https://img.shields.io/badge/Pytest-96%20passed-brightgreen.svg)](tests/)
 [![Security: Fail--Closed](https://img.shields.io/badge/Security-Fail--Closed-red.svg)](RELEASE_GATE.md)
 [![GDPR: Art. 4(5)](https://img.shields.io/badge/GDPR-Art._4%285%29_Pseudonymization-green.svg)](#legal-framework-and-gdpr-responsibility)
@@ -24,7 +24,7 @@
 > **Privacy & Fail-Closed Security Guarantee:** The core engine processes sensitive personal documents entirely offline without network traffic. If unverified media files, parser errors, or symlinks are detected, publication is halted immediately (`Fail-Closed`) to prevent partial data leakage.
 
 > [!TIP]
-> **Ecosystem Synergies:** Integrates seamlessly with other `ellmos-ai` and `open-bricks` components, including [foerderplaner](https://github.com/ellmos-ai/foerderplaner) (educational therapy planning with pseudonymized records), [worksheet-generator](https://github.com/ellmos-ai/worksheet-generator) (client-free educational worksheets), and [ellmos-homebase-mcp](https://github.com/ellmos-ai/ellmos-homebase-mcp).
+> **Ecosystem Synergies:** Integrates seamlessly with other `ellmos-ai` and `open-bricks` components, including [foerderplaner](https://github.com/ellmos-ai/foerderplaner) (educational therapy planning with pseudonymized records), [worksheet-generator](https://github.com/open201miles/worksheet-generator) (client-free educational worksheets), and [ellmos-homebase-mcp](https://github.com/open201miles/homebase-mcp).
 
 ---
 
@@ -302,10 +302,10 @@ For **professionals bound by statutory confidentiality duties** (e.g. German § 
 | Module / Repository | Role & Interface |
 |---|---|
 | [foerderplaner](https://github.com/ellmos-ai/foerderplaner) | Structured educational therapy reporting using pseudonymized records |
-| [worksheet-generator](https://github.com/ellmos-ai/worksheet-generator) | Educational worksheet generation operating completely free of personal data |
-| [report-forge](https://github.com/ellmos-ai/report-forge) | Automated reporting pipelines for sanitized institutional dossiers |
-| [usmc](https://github.com/ellmos-ai/usmc) / [memoryhooker](https://github.com/ellmos-ai/memoryhooker) | Local agent memory without persistent storage of sensitive plaintext identities |
-| [ellmos-homebase-mcp](https://github.com/ellmos-ai/ellmos-homebase-mcp) | MCP gateway for secure, isolated local agent tool execution |
+| [worksheet-generator](https://github.com/open201miles/worksheet-generator) | Educational worksheet generation operating completely free of personal data |
+| [report-forge](https://github.com/open201miles/report-forge) | Automated reporting pipelines for sanitized institutional dossiers |
+| [usmc](https://github.com/open201miles/usmc) / [memoryhooker](https://github.com/open201miles/memoryhooker) | Local agent memory without persistent storage of sensitive plaintext identities |
+| [ellmos-homebase-mcp](https://github.com/open201miles/homebase-mcp) | MCP gateway for secure, isolated local agent tool execution |
 | [open-bricks](https://github.com/open-bricks) | Umbrella initiative and distribution hub for modular desktop & CLI utilities |
 
 ---

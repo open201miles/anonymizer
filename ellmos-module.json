@@ -5,7 +5,7 @@
   "version": "0.3.1",
   "kind": "standalone-module",
   "visibility": "public",
-  "repository": "https://github.com/ellmos-ai/anonymizer",
+  "repository": "https://github.com/open201miles/anonymizer",
   "description": "Fail-closed Pseudonymisierung personenbezogener Dokumente (Text, DOCX, PDF, XLSX) mit lokaler authentifiziert verschlüsselter Schlüsselspeicherung.",
 
   "origin": {

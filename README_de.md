@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](pyproject.toml)
-[![CI](https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml/badge.svg)](https://github.com/ellmos-ai/anonymizer/actions/workflows/ci.yml)
+[![CI](https://github.com/open201miles/anonymizer/actions/workflows/ci.yml/badge.svg)](https://github.com/open201miles/anonymizer/actions/workflows/ci.yml)
 [![Pytest: 96 passed](https://img.shields.io/badge/Pytest-96%20passed-brightgreen.svg)](tests/)
 [![Security: Fail--Closed](https://img.shields.io/badge/Security-Fail--Closed-red.svg)](RELEASE_GATE.md)
 [![DSGVO: Art. 4(5)](https://img.shields.io/badge/DSGVO-Art._4%285%29_Pseudonymisierung-green.svg)](#rechtlicher-rahmen-und-verantwortung)
@@ -24,7 +24,7 @@
 > **Datenschutz & Fail-Closed-Sicherheitsvertrag:** Das Modul verarbeitet sensible Dokumente ausschließlich lokal und offline ohne jeglichen Netzwerkverkehr. Werden nicht verifizierbare Mediendateien, Parserfehler oder Symlinks erkannt, stoppt die Publikation sofort vollständig (`Fail-Closed`), um unvollständige Datenabflüsse auszuschließen.
 
 > [!TIP]
-> **Ökosystem-Synergien:** Arbeitet nahtlos mit anderen `ellmos-ai`- und `open-bricks`-Bausteinen zusammen, z. B. [foerderplaner](https://github.com/ellmos-ai/foerderplaner) (Förderplanung mit pseudonymisierten Daten), [worksheet-generator](https://github.com/ellmos-ai/worksheet-generator) (personenbezugfreie Arbeitsblätter) und [ellmos-homebase-mcp](https://github.com/ellmos-ai/ellmos-homebase-mcp).
+> **Ökosystem-Synergien:** Arbeitet nahtlos mit anderen `ellmos-ai`- und `open-bricks`-Bausteinen zusammen, z. B. [foerderplaner](https://github.com/ellmos-ai/foerderplaner) (Förderplanung mit pseudonymisierten Daten), [worksheet-generator](https://github.com/open201miles/worksheet-generator) (personenbezugfreie Arbeitsblätter) und [ellmos-homebase-mcp](https://github.com/open201miles/homebase-mcp).
 
 ---
 
@@ -302,10 +302,10 @@ Für **Berufsgeheimnisträger** (§ 203 StGB, z. B. Ärzt:innen, Psychotherapeut
 | Modul / Repository | Rolle & Schnittstelle |
 |---|---|
 | [foerderplaner](https://github.com/ellmos-ai/foerderplaner) | Erstellung von pädagogischen Förderberichten mit pseudonymisierten Klientendaten |
-| [worksheet-generator](https://github.com/ellmos-ai/worksheet-generator) | Generierung von Unterrichtsmaterialien ohne Klientenbezug |
-| [report-forge](https://github.com/ellmos-ai/report-forge) | Automatisierte Berichtsgenerierung auf Basis bereinigter Aktenbestände |
-| [usmc](https://github.com/ellmos-ai/usmc) / [memoryhooker](https://github.com/ellmos-ai/memoryhooker) | Lokales Agentengedächtnis ohne Speicherung sensibler Klarnamen |
-| [ellmos-homebase-mcp](https://github.com/ellmos-ai/ellmos-homebase-mcp) | MCP-Gateway für sichere Werkzeugausführung in Agenten-Setups |
+| [worksheet-generator](https://github.com/open201miles/worksheet-generator) | Generierung von Unterrichtsmaterialien ohne Klientenbezug |
+| [report-forge](https://github.com/open201miles/report-forge) | Automatisierte Berichtsgenerierung auf Basis bereinigter Aktenbestände |
+| [usmc](https://github.com/open201miles/usmc) / [memoryhooker](https://github.com/open201miles/memoryhooker) | Lokales Agentengedächtnis ohne Speicherung sensibler Klarnamen |
+| [ellmos-homebase-mcp](https://github.com/open201miles/homebase-mcp) | MCP-Gateway für sichere Werkzeugausführung in Agenten-Setups |
 | [open-bricks](https://github.com/open-bricks) | Dachorganisation und Standardisierung für alle modularen Desktop- & CLI-Tools |
 
 ---

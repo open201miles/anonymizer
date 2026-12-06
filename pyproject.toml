@@ -45,17 +45,17 @@ classifiers = [
 dependencies = ["cryptography>=41.0", "defusedxml>=0.7"]
 
 [project.urls]
-Homepage = "https://github.com/ellmos-ai/anonymizer"
-Documentation = "https://github.com/ellmos-ai/anonymizer#readme"
-Repository = "https://github.com/ellmos-ai/anonymizer.git"
-"Issue Tracker" = "https://github.com/ellmos-ai/anonymizer/issues"
-Changelog = "https://github.com/ellmos-ai/anonymizer/blob/main/CHANGELOG.md"
-Security = "https://github.com/ellmos-ai/anonymizer/blob/main/SECURITY.md"
-"Third-Party Licenses" = "https://github.com/ellmos-ai/anonymizer/blob/main/THIRD_PARTY_LICENSES.md"
+Homepage = "https://github.com/open201miles/anonymizer"
+Documentation = "https://github.com/open201miles/anonymizer#readme"
+Repository = "https://github.com/open201miles/anonymizer.git"
+"Issue Tracker" = "https://github.com/open201miles/anonymizer/issues"
+Changelog = "https://github.com/open201miles/anonymizer/blob/main/CHANGELOG.md"
+Security = "https://github.com/open201miles/anonymizer/blob/main/SECURITY.md"
+"Third-Party Licenses" = "https://github.com/open201miles/anonymizer/blob/main/THIRD_PARTY_LICENSES.md"
 "Parent Organization" = "https://github.com/ellmos-ai"
 "Umbrella Ecosystem" = "https://github.com/open-bricks"
-"German Documentation" = "https://github.com/ellmos-ai/anonymizer/blob/main/README_de.md"
-"LLM Ready" = "https://raw.githubusercontent.com/ellmos-ai/anonymizer/main/llms.txt"
+"German Documentation" = "https://github.com/open201miles/anonymizer/blob/main/README_de.md"
+"LLM Ready" = "https://raw.githubusercontent.com/open201miles/anonymizer/main/llms.txt"
 
 [project.optional-dependencies]
 docx  = ["python-docx>=1.0"]

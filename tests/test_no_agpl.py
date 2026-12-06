@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Haelt die Lizenzentscheidung E08 dauerhaft fest.
 
-anonymizer-modul ist MIT-lizenziert und PUBLIC (github.com/ellmos-ai/anonymizer).
+anonymizer-modul ist MIT-lizenziert und PUBLIC (github.com/open201miles/anonymizer).
 PyMuPDF (`fitz`) steht unter AGPL-3.0 -- eine geerbte Copyleft-Bindung, die in
 einem als MIT ausgewiesenen, gebuendelten Modul nicht implizit auftauchen darf.
 
