@@ -76,3 +76,55 @@ if result.errors:
 Das Beispiel zeigt den Vertrag, nicht die interne Implementierung des
 foerderplaner-Skills. Änderungen am Konsumenten gehören in einen eigenen Lauf
 mit dessen Lock, Tests und Dokumentations-Writeback.
+
+## Optionale Prüfung der Rückübersetzung
+
+`profile.validate_reverse_mapping()` prüft die Einträge eines lokalen
+`AnonymProfile` im Speicher. Die Methode gibt bei Erfolg `None` zurück und
+ändert das Profil nicht. Bei `TypeError` oder `ValueError` muss der Host
+abbrechen. Die Fehlermeldung enthält keine Werte aus dem Profil.
+
+Identische Paare in mehreren Kategorien zählen einmal. Mehrdeutige Zuordnungen,
+Verkettungen und Ersetzungen innerhalb eines anderen Eintrags werden abgelehnt.
+Eine Ausnahme gilt für zweiteilige Namen, deren Teile jeweils aus Wortzeichen
+bestehen und durch ein einzelnes Leerzeichen getrennt sind. Beide Teile müssen
+in der Kategorie `names` einzeln und in derselben Reihenfolge genau auf die
+beiden Teile des Tarnnamens abgebildet sein. Die umgekehrte Zuordnung muss
+ebenfalls eindeutig sein. Unvollständige oder abweichende Teilzuordnungen
+bestehen die Prüfung nicht.
+
+Die Prüfung verwendet die Wortgrenzen des vorhandenen Textersetzers. Dabei
+bleibt die Schreibweise gewöhnlicher Wörter relevant. Für E-Mail-Adressen
+gilt dessen Vergleich ohne Beachtung der Groß- und Kleinschreibung. Eingeklammerte
+Platzhalter wie `[ID_001_ANON]` sind mit diesen Wortgrenzen allein nicht zuverlässig
+ersetzbar und bestehen die Prüfung nicht.
+
+Ein Host, der Inhalte zur externen Verarbeitung vorbereitet, muss vor der
+Übermittlung folgende Schritte ausführen.
+
+1. Alle Quellen desselben Falls und Laufs mit einem gemeinsam fortgeführten
+   Profil verarbeiten. Den fertigen Stand gegen Änderungen sichern.
+2. Die Prüfung auf diesem Stand aufrufen. Zusätzlich die Vollständigkeit
+   der Belege für Fall, Lauf und jede Quellrevision kontrollieren. Für die
+   Rückübersetzung genau diesen lokalen Profilstand verwenden.
+3. Das tatsächliche Ersetzungsverhalten im Text prüfen. Die Profilprüfung
+   erkennt weder bereits im Quelltext vorhandene Tarnwerte noch über
+   Eintragsgrenzen hinweg neu entstehende Wortfolgen. Bei unklarer Zuordnung,
+   fehlenden Belegen oder nicht unterstützten Formaten die Verarbeitung sperren.
+   Unabhängige Restprüfungen und Freigaben bleiben erforderlich.
+
+Die Dateimethoden rufen diese optionale Prüfung nicht automatisch auf.
+Sie erteilt keine Übermittlungsfreigabe. Profilinhalte gehören weder in
+Rückmeldungen an den Nutzer noch in Protokolle oder externe Anfragen.
+
+
+### Grenzen anderer Ersetzungswege
+
+Die Prüfung belegt keinen vollständigen Dokumentdurchlauf. Die DOCX-Verarbeitung
+ersetzt im zusammenhängenden Absatz über mehrere Textabschnitte hinweg und
+unterscheidet dort auch bei E-Mail-Adressen Groß- und Kleinschreibung.
+`_anonymize_filename` ersetzt im Dateistamm exakte Teilzeichenfolgen ohne
+Wortgrenzen. Dagegen verwendet `_anonymize_relative_path` für die einzelnen
+Pfadbestandteile den Textersetzer mit Wortgrenzen. Der Host muss die tatsächlich
+verwendeten Wege separat prüfen, einschließlich verbleibender Originalwerte
+und möglicher Namenskollisionen.
