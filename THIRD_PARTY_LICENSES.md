@@ -11,7 +11,7 @@ This document provides the Software Bill of Materials (Level 1 SBOM) inventory o
 | Core & `[all]` Permissive Purity | **PASS (0% Copyleft / 0% AGPL)** | All core and `[all]` dependencies use MIT, BSD-3-Clause, Apache-2.0, PSF-2.0, or file-level MPL-2.0 (`tests/test_no_agpl.py`) |
 | AGPL Quarantine (`INV-LOCAL-08`) | **PASS (Decision E08)** | `PyMuPDF` (AGPL-3.0) is strictly isolated in optional extra `[pdf-redact]` and confined to `_anonymize_pdf()` |
 | Dependency Integrity & Automated Supply Chain | **PASS** | Verified via `pip check` in CI (`Python 3.10–3.12`) and weekly `.github/dependabot.yml` monitoring (`pip` + `github-actions`) |
-| Vulnerability Disclosure & Remediation SLA | **PASS (`INV-SLA-09` / `INV-SLA-10`)** | 48h acknowledgement, 5 business days triage, 30 calendar days remediation commitment in [`SECURITY.md`](SECURITY.md) |
+| Vulnerability Disclosure & Remediation SLA | **PASS (`INV-SLA-09` / `INV-SLA-10`)** | 48h acknowledgement, 5 business days triage, 30 calendar days remediation goal in [`SECURITY.md`](SECURITY.md) |
 
 ## Primary Project License
 

@@ -1,5 +1,9 @@
 # Security and Privacy Policy / Sicherheits- und Datenschutzrichtlinie
 
+> **Response times:** This is a small open-source project. All response times named in this repository are goals, not commitments.
+>
+> **Antwortzeiten:** Dies ist ein kleines Open-Source-Projekt. Alle in diesem Repository genannten Antwortzeiten sind Ziele, keine Zusagen.
+
 `anonymizer` (`anonymizer-modul`) processes sensitive local documents completely offline. Only the latest `0.3.x` release line (`0.3.1`) receives active security and privacy updates.
 
 ## Supported Versions / Unterstützte Versionen
@@ -44,9 +48,9 @@ Sicherheits- oder Datenschutzlücken bitte ausschließlich vertraulich melden:
 2. **Vertrauliche Meldung über [GitHub Private Vulnerability Reporting](https://github.com/open201miles/anonymizer/security/advisories/new) einreichen.**
 3. **Strikte Synthetik-Regel:** Meldungen dürfen ausschließlich synthetische Beispiele, betroffene Versionen, reproduzierbare Schritte und die erwartete Schutzgrenze enthalten. **Niemals** echte Klientendaten, Originaldokumente oder `.schluessel.enc`-Schlüsseldateien anhängen.
 
-### Verbindliche Reaktions- und Behebungsfristen (SLA)
+### Reaktions- und Behebungsziele (SLA)
 
-- **INV-SLA-10 (48h Bestätigung & 30 Kalendertage Behebungszusage):** Eingangsbestätigung innerhalb von **48 Stunden**; Bereitstellung eines geprüften Patches oder Workarounds für bestätigte Sicherheitslücken innerhalb von **30 Kalendertagen**.
+- **INV-SLA-10 (48h Bestätigung & 30 Kalendertage Behebungsziel):** Eingangsbestätigung innerhalb von **48 Stunden**; Bereitstellung eines geprüften Patches oder Workarounds für bestätigte Sicherheitslücken innerhalb von **30 Kalendertagen**.
 - **INV-SLA-09 (5 Werktage Triage):** Technische Reproduktion, Schweregradeinstufung und Maßnahmenplan innerhalb von **5 Werktagen**.
 
 ### Harte Schutzgrenzen

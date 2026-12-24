@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_LICENSES.md"]
 authors = [
-    { name = "ellmos", email = "info@ellmos.de" },
+    { name = "ellmos", email = "kontakt@lukas-geiger-ai.de" },
     { name = "BACH Contributors" },
 ]
 requires-python = ">=3.10"
