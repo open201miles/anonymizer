@@ -3,7 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
-- `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS. Der Fließtext bleibt Zeichen für Zeichen erhalten.
+- `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS (auch in `<object data=…>`). Aus dem Textteil verschwinden nur Klammern mit Dateiname, `cid` oder alt-Text eines entfernten Bildes; der übrige Fließtext bleibt Zeichen für Zeichen erhalten.
+- Die Namenserkennung greift nie über eine HTML-Tag-Grenze; vorher konnte ein Treffer wie `Text.</p` das Markup zerstören.
+- Eine abgelehnte Datei nennt ihren Grund als Kategorie ohne den Namen: im Protokoll, in `rejection_reason` und im Ordnerlauf in `AnonymResult.errors`.
 - Von weiteren Personen wird jeder Namensbestandteil erkannt (auch allein, im Genitiv, bei Doppelnamen); Namen, die auch normale Wörter sind, nur als Name. Ein zusammengeschriebener voller Name in einem Link lässt die Datei scheitern. Titelketten („Frau Dr. med.“, „Dipl.-Psych.“) werden erkannt und nie als Name ersetzt; Nachnamen bis zwei Buchstaben gelten als wortgleich. Von der Titel-Ausnahme übersprungene Einträge werden gezählt gemeldet. Kleingeschrieben ist ein solcher Name das gewöhnliche Wort: Die Datei scheitert daran nicht, auch nicht in entkodierten Fassungen und Links; dort zählt der volle Name.
 - `.eml`/`.msg` mit Anhang, PDF mit Anhang und Office-Dateien mit ungelesenen Teilen werden abgelehnt, statt als Erfolg zu gelten. Vorschaubilder werden entfernt.
 - `.eml`: Ungelesene Kopfzeilen sowie Vor- und Nachspann werden entfernt; ein im HTML kodierter Name lässt die Datei scheitern.

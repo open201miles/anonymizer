@@ -2705,23 +2705,36 @@ def _inline_images(message) -> list:
 
 
 _CSS_DATA_IMAGE = re.compile(
-    r"""url\(\s*(?:"data:image/[^"]*"|'data:image/[^']*'|(?:&quot;|&#3[49];)?data:image/[^)\s]*)\s*\)""", re.IGNORECASE)
+    r"""url\(\s*(?:"\s*data:image/[^"]*"|'\s*data:image/[^']*'|(?:&quot;|&#3[49];)?data:image/[^)\s]*)\s*\)""",
+    re.IGNORECASE)
 _ATTR_DATA_IMAGE = re.compile(
-    r"""(\s(?:src|srcset|background|poster|href|xlink:href)\s*=\s*)(?:"data:image/[^"]*"|'data:image/[^']*'|data:image/[^\s>]*)""",
+    r"""(\s(?:src|srcset|background|poster|data|href|xlink:href)\s*=\s*)"""
+    r"""(?:"\s*data:image/[^"]*"|'\s*data:image/[^']*'|data:image/[^\s>]*)""",
     re.IGNORECASE)
 
 
-def _strip_html_images(markup: str) -> Tuple[str, int]:
+def _rejection_category(text: str, profile) -> str:
+    """Grund einer Ablehnung durch die Rest-Pruefung, als Kategorie ohne den Namen."""
+    names = (name for name in profile.mappings.get("names", {}) if name[:1].isupper() and " " not in name)
+    if any(re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text) for name in names):
+        return "Ein Namensteil kommt auch als gewöhnliches Wort vor"
+    return "Nicht sicher anonymisierbar (Rest-Prüfung oder ungeprüfter Inhalt)"
+
+
+def _strip_html_images(markup: str, alts: set) -> Tuple[str, int]:
     """Entfernt cid- und data:-Bilder aus dem Markup, nie Fliesstext; liefert die Zahl der data:-Bilder."""
     count = 0
 
     def image(match):
         nonlocal count
         tag = match.group(0).lower()
-        if "data:image/" in tag:
-            count += 1
-            return ""
-        return "" if "cid:" in tag else match.group(0)
+        if "data:image/" not in tag and "cid:" not in tag:
+            return match.group(0)
+        alt = re.search(r"""(?i)\salt\s*=\s*(?:"([^"]*)"|'([^']*)')""", match.group(0))
+        if alt:
+            alts.add(html.unescape(alt.group(1) or alt.group(2) or "").strip().casefold())
+        count += "data:image/" in tag
+        return ""
 
     def attributes(match):
         nonlocal count
@@ -2746,19 +2759,31 @@ def _strip_inline_images(path: Path) -> int:
     message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
     images = _inline_images(message)
     count, changed = len(images), bool(images)
+    # Woran ein Platzhalter im Textteil sein Bild erkennt: Dateiname, cid, alt-Text.
+    known = {str(value).strip("<> ").casefold()
+             for image in images for value in (image.get_filename(), image.get("Content-ID")) if value}
+    plain = []
     for part in message.walk():
         if part.is_multipart():
             part.set_payload([child for child in part.get_payload() if child not in images])
         elif part.get_content_maintype() == "text" and part.get_content_disposition() != "attachment":
             text = part.get_content()
-            if part.get_content_subtype() == "html":
-                new, found = _strip_html_images(text)
-                count += found
-            else:  # Platzhalter der Mailprogramme fuer das Bild
-                new = re.sub(r"(?i)\[(?:cid|image):[^\]\r\n]*\]", "", text) if images else text
+            if part.get_content_subtype() != "html":
+                plain.append(part)  # erst nach dem HTML: dort stehen die alt-Texte
+                continue
+            new, found = _strip_html_images(text, known)
+            count += found
             if new != text:
                 changed = True
                 part.set_content(new, subtype=part.get_content_subtype())
+    known.discard("")
+    for part in plain:  # Platzhalter der Mailprogramme fuer ein entferntes Bild
+        text = part.get_content()
+        new = re.sub(r"(?i)\[(?:cid|image):([^\]\r\n]*)\]",
+                     lambda m: "" if m.group(1).strip().casefold() in known else m.group(0), text)
+        if new != text:
+            changed = True
+            part.set_content(new, subtype=part.get_content_subtype())
     if changed:
         path.write_bytes(message.as_bytes(policy=_email_policy.default))
     return count
@@ -3496,6 +3521,10 @@ class DocumentAnonymizer:
             for value in contextual.get(key, []):
                 _append_unique(found[key], value)
 
+        for key in ("table_row_names", "ner_person_names", "ner_review_only", "institutions"):
+            # HTML-Teile werden mit Markup gescannt; der sichtbare Text folgt ohne Tags noch einmal.
+            found[key] = [value for value in found[key] if "<" not in value and ">" not in value]
+
         if own_profile is not None:
             found = _without_own_values(found, own_profile)
         return found
@@ -4058,11 +4087,13 @@ class DocumentAnonymizer:
             (success, replacement_count, output_path)
         """
         self._removed_images = 0
+        self.rejection_reason = ""  # Kategorie ohne Namen, warum die letzte Datei abgelehnt wurde
         source = Path(filepath)
         if source.suffix.lower() not in SUPPORTED_SUFFIXES:
             return False, 0, None
         if _residual_originals(source.name, _collect_replacements(profile)):
             # Ein identifizierender Dateiname wird nicht als Erfolg ausgegeben (anonymize_folder benennt um).
+            self.rejection_reason = "Der Dateiname enthält noch einen Namen"
             return False, 0, None
         try:
             source = _validate_regular_input(source)
@@ -4071,6 +4102,7 @@ class DocumentAnonymizer:
         reason = _unread_content_reason(source)
         if reason:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
+            self.rejection_reason = reason
             return False, 0, None
         return self._on_copy(source, profile, self._anonymize_work_copy)
 
@@ -4129,7 +4161,11 @@ class DocumentAnonymizer:
             self._scan_identity_terms(scanned, profile.whitelist, text)
         ))
 
-        return self._apply_profile_to_file_with_output(filepath, profile)
+        result = self._apply_profile_to_file_with_output(filepath, profile)
+        if not result[0]:
+            self.rejection_reason = _rejection_category(text, profile)
+            logger.warning("Datei abgelehnt: %s", self.rejection_reason)
+        return result
 
     def _apply_profile_to_file(self, filepath: str, profile: AnonymProfile) -> tuple[bool, int]:
         """Apply existing mappings only; inverse profiles must never be enriched."""
@@ -4295,6 +4331,7 @@ class DocumentAnonymizer:
                 self._progress.current_file = f"file-{index}"
                 self._progress.processed_files += 1
                 result.processed_files += 1
+                self.rejection_reason = ""
                 suffix = filepath.suffix.lower()
                 if suffix not in SUPPORTED_SUFFIXES:
                     result.skipped_files += 1
@@ -4309,7 +4346,7 @@ class DocumentAnonymizer:
                     shutil.copyfile(filepath, raw)
                     success, count, output = self.anonymize_file_with_output(str(raw), profile)
                     if not success or output is None:
-                        raise ValueError(self.unreadable_reason(filepath) or "no verified output")
+                        raise ValueError("no verified output")
                     shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
                     result.anonymized_files += 1
                     result.replacements_total += count
@@ -4321,7 +4358,7 @@ class DocumentAnonymizer:
                     raise
                 except Exception:
                     result.skipped_files += 1
-                    reason = self.unreadable_reason(filepath)
+                    reason = self.unreadable_reason(filepath) or self.rejection_reason
                     result.errors.append(f"file-{index}: {reason or 'anonymization failed'}")
 
             if result.errors:

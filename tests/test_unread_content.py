@@ -377,3 +377,59 @@ def test_data_pictures_are_removed_and_counted(tmp_path: Path):
 def _texts(path: Path) -> list:
     message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
     return [part.get_content() for part in message.walk() if part.get_content_maintype() == "text"]
+
+
+def test_a_name_candidate_never_crosses_a_tag(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(core, "detect_person_names_ner",
+                        lambda text, **kwargs: ["Ottilie Kranewitter", "Text.</p", "span>Termin"])
+    monkeypatch.setattr(core, "_confirmed_names", lambda names, text: names)
+    message = mail()
+    message.add_alternative("<p>Ottilie Kranewitter steht im <span>Text.</p>\n", subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert service().anonymize_file(str(path), profile())[0]
+    markup = _texts(path)[1]
+    assert "steht im <span>Text.</p>" in markup and "Kranewitter" not in markup, markup
+
+
+def test_only_brackets_that_belong_to_a_removed_picture_go(tmp_path: Path):
+    keep = "[image: siehe Anlage 3]\n[cid: Aktenzeichen 7]\n"
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content(keep + "[image: logo.png]\n[cid:logo@amt]\n[image: Wappen]\n")
+    message.add_alternative('<img src="cid:logo@amt" alt="Wappen">\n', subtype="html")
+    message.get_payload()[1].add_related(b"\x89PNG", maintype="image", subtype="png", cid="<logo@amt>",
+                                         filename="logo.png", disposition="inline")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 1
+    assert _texts(path)[0] == keep + "\n\n\n"
+
+
+def test_data_pictures_in_object_and_wrapped_href_are_removed(tmp_path: Path):
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content('<object data="data:image/png;base64,AAAA"></object>'
+                        '<a href="\ndata:image/png;base64,BBBB">x</a>\n', subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 2
+    (markup,) = _texts(path)
+    assert "AAAA" not in markup and "BBBB" not in markup, markup
+
+
+def test_a_refused_file_has_a_reason_without_the_name(tmp_path: Path):
+    profile_ = service().create_profile("Quirin Zwetschgenbaum", "01.01.2015", weitere_namen=["Ida Reich"])
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.txt").write_text("Frau Reich kam. Sie ist reich.\n", encoding="utf-8")
+    single = service()
+
+    assert not single.anonymize_file(str(folder / "a.txt"), profile_)[0]
+    assert "gewöhnliches Wort" in single.rejection_reason and "reich" not in single.rejection_reason.casefold()
+
+    result = service().anonymize_folder(str(folder), profile_, PHRASE, output_folder=str(tmp_path / "out"))
+    assert any("gewöhnliches Wort" in error for error in result.errors), result.errors
