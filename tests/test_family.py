@@ -1,4 +1,7 @@
-from anonymizer_modul import DocumentAnonymizer, create_family_profile
+import pytest
+
+from anonymizer_modul import AnonymProfile, DocumentAnonymizer, DocumentDeanonymizer, create_family_profile, core
+from anonymizer_modul.core import reverse_mapping
 
 
 def test_family_is_replaced_and_terms_win(tmp_path):
@@ -13,6 +16,29 @@ def test_family_is_replaced_and_terms_win(tmp_path):
     assert ok and count
     for original in ("Tilo", "Musterkind", "Mai 2017", "Erfundenweg", "Beispielhausen", "Beispielmutter", "KRANICH"):
         assert original not in out, original
+
+
+def test_shared_cover_word_restores_the_longest_name():
+    assert reverse_mapping({"De Luca": "Tarn", "Luca": "Tarn"}) == {"Tarn": "De Luca"}
+
+
+def test_eml_sender_survives_the_round_trip(tmp_path):
+    profile = AnonymProfile("K_TEST", "", "", mappings={"names": {"Berta Muster": "[PERSON_001_ANON]"},
+                                                        "emails": {"berta@example.org": "x@example.org"}})
+    path = tmp_path / "a.eml"
+    path.write_text("From: Berta Muster <berta@example.org>\nSubject: Hallo\n\nText\n", encoding="utf-8")
+    ok, _ = DocumentAnonymizer(require_ner=False).anonymize_file(str(path), profile)
+    assert ok and "Berta" not in path.read_text(encoding="utf-8")
+    ok, _ = DocumentDeanonymizer().deanonymize_file(str(path), profile)
+    assert ok and "Berta Muster <berta@example.org>" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not (core.SPACY_AVAILABLE and core._get_spacy_model("de_core_news_lg")),
+                    reason="de_core_news_lg required")
+def test_scan_reports_only_confirmed_names_by_default():
+    found = DocumentAnonymizer().scan_text_for_sensitive_data(
+        "Die Mutter hat Schlafstörungen beschrieben. Der Bruder hat ein eigenes Zimmer.")
+    assert not found["ner_person_names"]
 
 
 def test_whitelisted_parent_stays():

@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+### Behoben
+- `.eml`: Der Absender bleibt nach Anonymisierung und Rückübersetzung erhalten.
+- Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
+
 ### Neu
 - `create_family_profile()`: Profil für eine Person samt Bezugspersonen, Anschrift und eigenen Begriffen.
 
 ### Geändert (bricht Verhalten)
+- `scan_*_for_sensitive_data()` meldet standardmäßig nur vom deutschen Modell bestätigte Namen (`confirm_names=True`). Ohne das veränderte ein daraus gebautes Profil normale Sätze.
 - Neuer Kern (aus der Weiterentwicklung im Schwesterprojekt übernommen): breitere Erkennung (Telefon, Kennungen, IBAN, Anschriften, Altersangaben, Angaben über Angehörige, Verwandte), Formate `.eml` und `.msg` (letzteres nur mit separat installiertem `extract-msg`).
 - PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.
 - `PyMuPDF` und `pikepdf` sind keine Abhängigkeiten mehr, das Extra `pdf-redact` ist entfallen.

@@ -68,6 +68,8 @@ except ImportError:
 # E-Mail-Dateien: .eml (RFC 822, reines Stdlib-`email`-Modul, immer verfuegbar)
 from email import policy as _email_policy
 from email.parser import BytesParser as _BytesParser
+from email.headerregistry import Address as _Address
+from email.errors import HeaderParseError as _HeaderParseError
 
 # Outlook-.msg (binaeres OLE-Format) -- optionale Abhaengigkeit extract-msg
 # (GPLv3, nur lokal als Runtime-Dep genutzt, keine Code-Weitergabe). Ohne die
@@ -2535,6 +2537,20 @@ _EML_VALIDITY_HEADERS = (
 )
 
 
+def _replace_header(value, replacements):
+    """(neuer Kopfzeilenwert, Trefferzahl). Adressen werden neu aufgebaut: ein Platzhalter wie
+    "[PERSON_001_ANON]" ohne Anführungszeichen macht die Zeile ungültig, die Rückübersetzung liest dann "<>"."""
+    text, count = _apply_replacements(str(value), replacements)
+    addresses = getattr(value, "addresses", ())
+    if not count or not addresses or any(not a.domain for a in addresses):
+        return text, count
+    try:
+        return [_Address(_apply_replacements(a.display_name, replacements)[0],
+                         addr_spec=_apply_replacements(a.addr_spec, replacements)[0]) for a in addresses], count
+    except (ValueError, _HeaderParseError):
+        return text, count
+
+
 def eml_date(value) -> str:
     moment = getattr(value, "datetime", None)
     return moment.strftime("%d.%m.%Y %H:%M") if moment else str(value)
@@ -3111,7 +3127,7 @@ class DocumentAnonymizer:
     def scan_text_for_sensitive_data(self, text: str, *, known_names: Iterable[str] | None = None,
                                      manual_terms: Iterable[str] | None = None,
                                      whitelist: Iterable[str] | None = None,
-                                     confirm_names: bool = False) -> Dict[str, List[str]]:
+                                     confirm_names: bool = True) -> Dict[str, List[str]]:
         """
         Scannt Text nach sensiblen Daten (Telefon, E-Mail, Adressen, Institutionen).
 
@@ -3652,7 +3668,7 @@ class DocumentAnonymizer:
                                       manual_terms: Iterable[str] | None = None,
                                       whitelist: Iterable[str] | None = None,
                                       skip_unreadable: bool = False,
-                                      confirm_names: bool = False) -> Dict[str, List[str]]:
+                                      confirm_names: bool = True) -> Dict[str, List[str]]:
         """
         Scannt eine EXPLIZITE Liste von Dateien nach sensiblen Daten (statt
         blind einen ganzen Ordnerbaum zu durchsuchen). Damit lassen sich z.B.
@@ -4216,7 +4232,7 @@ class DocumentAnonymizer:
             except Exception:
                 continue
             for value in values:
-                new_value, n = _apply_replacements(str(value), sorted_replacements)
+                new_value, n = _replace_header(value, sorted_replacements)
                 count += n
                 msg[name] = new_value  # Message.__setitem__ haengt an
 
@@ -4549,6 +4565,15 @@ def reverse_pairs(mapping: Dict[str, str]) -> List[Tuple[str, str]]:
     return pairs
 
 
+def reverse_mapping(mapping: Dict[str, str]) -> Dict[str, str]:
+    """Tarnwert -> Original. Teilen sich mehrere Originale einen Tarnwert, gewinnt das längste (vollständigste)."""
+    result: Dict[str, str] = {}
+    for tarn, original in reverse_pairs(mapping):
+        if tarn not in result or len(original) > len(result[tarn]):
+            result[tarn] = original
+    return result
+
+
 class DocumentDeanonymizer:
     """
     Stellt anonymisierte Dokumente wieder her.
@@ -4573,7 +4598,7 @@ class DocumentDeanonymizer:
         )
 
         for category, mapping in profile.mappings.items():
-            reverse_profile.mappings[category] = dict(reverse_pairs(mapping))
+            reverse_profile.mappings[category] = reverse_mapping(mapping)
             if category == "dates":  # Datumsvarianten mit gleicher Tarnform: Hauptform (erste) gewinnt
                 reverse_profile.mappings[category] = {v: k for k, v in reversed(list(mapping.items()))}
 
@@ -4653,7 +4678,7 @@ class DocumentDeanonymizer:
             client_id=profile.client_id,
             tarnname="",
             fake_geburtsdatum="",
-            mappings={category: dict(reverse_pairs(mapping))
+            mappings={category: reverse_mapping(mapping)
                       for category, mapping in profile.mappings.items()},
         )
 
