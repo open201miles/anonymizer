@@ -57,6 +57,7 @@ from .core import (
     MSG_AVAILABLE,
     EXCEL_AVAILABLE,
 )
+from .family import create_family_profile
 
 __version__ = "0.3.1"
 __all__ = [
@@ -66,6 +67,7 @@ __all__ = [
     "AnonymProfile",
     "AnonymResult",
     "ProgressInfo",
+    "create_family_profile",
     # Schlüssel
     "encrypt_key_file",
     "decrypt_key_file",

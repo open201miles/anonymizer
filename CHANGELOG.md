@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Neu
+- `create_family_profile()`: Profil für eine Person samt Bezugspersonen, Anschrift und eigenen Begriffen.
+
 ### Geändert (bricht Verhalten)
 - Neuer Kern (aus der Weiterentwicklung im Schwesterprojekt übernommen): breitere Erkennung (Telefon, Kennungen, IBAN, Anschriften, Altersangaben, Angaben über Angehörige, Verwandte), Formate `.eml` und `.msg` (letzteres nur mit separat installiertem `extract-msg`).
 - PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.
