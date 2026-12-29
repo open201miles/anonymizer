@@ -29,7 +29,7 @@ from functools import lru_cache
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from defusedxml import ElementTree
 
@@ -191,6 +191,7 @@ class AnonymResult:
     errors: List[str] = field(default_factory=list)
     replacements_total: int = 0
     review_names: Dict[str, int] = field(default_factory=dict)  # je Datei nur die Anzahl unsicherer Namen
+    removed_images: Dict[str, int] = field(default_factory=dict)  # je Datei: entfernte eingebettete Bilder
 
 
 @dataclass
@@ -2623,14 +2624,51 @@ def _html_readings(markup: str) -> List[str]:
     return [html.unescape(re.sub(r"<[^>]+>", gap, markup)) for gap in ("", " ")]
 
 
+_IMAGE_TAG = re.compile(r"""<(?:img|v:imagedata)\b(?:"[^"]*"|'[^']*'|[^'">])*>""", re.IGNORECASE)
+
+
+def _inline_images(message) -> list:
+    """Eingebettete Bilder (Logo, Signatur): inline oder per cid im HTML eingebunden, nie ein Anhang."""
+    cids = {unquote(cid) for part in message.walk() if part.get_content_type() == "text/html"
+            for cid in re.findall(r"""(?i)cid:([^"'\s>)]+)""", part.get_content())}
+    return [part for part in message.walk()
+            if part is not message and part.get_content_maintype() == "image"
+            and part.get_content_disposition() != "attachment"
+            and (part.get_content_disposition() == "inline" or str(part.get("Content-ID", "")).strip("<> ") in cids)]
+
+
+def _strip_inline_images(path: Path) -> int:
+    """Entfernt eingebettete Bilder samt Verweis, alt-Text und Dateiname; liefert ihre Anzahl."""
+    message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
+    images = _inline_images(message)
+    if not images:
+        return 0
+    names = {image.get_filename() for image in images} - {None, ""}
+    for part in message.walk():
+        if part.is_multipart():
+            part.set_payload([child for child in part.get_payload() if child not in images])
+        elif part.get_content_maintype() == "text" and part.get_content_disposition() != "attachment":
+            text = part.get_content()
+            new = _IMAGE_TAG.sub(lambda m: "" if "cid:" in m.group(0).lower() else m.group(0), text)
+            new = re.sub(r"(?i)\[cid:[^\]]*\]", "", new)
+            new = re.sub(r"""(?i)cid:[^"'\s>)\]]+""", "cid:", new)  # die Kennung traegt oft den Dateinamen
+            for name in names:
+                new = new.replace(name, "")
+            if new != text:
+                part.set_content(new, subtype=part.get_content_subtype())
+    path.write_bytes(message.as_bytes(policy=_email_policy.default))
+    return len(images)
+
+
 def _unread_content_reason(path: Path) -> str:
     """Grund, falls die Datei Teile enthaelt, die weder gelesen noch ersetzt werden; sonst ""."""
     suffix = path.suffix.lower()
     try:
         if suffix == ".eml":
             message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
+            images = _inline_images(message)  # werden vor dem Lesen entfernt
             for part in message.walk():
-                if part.get_content_type() in _EML_CONTAINERS and part.is_multipart():
+                if (part.get_content_type() in _EML_CONTAINERS and part.is_multipart()) or part in images:
                     continue
                 if (part.get_content_type() not in ("text/plain", "text/html")
                         or part.get_content_disposition() == "attachment" or part.get_filename() is not None):
@@ -3897,6 +3935,7 @@ class DocumentAnonymizer:
         Returns:
             (success, replacement_count, output_path)
         """
+        self._removed_images = 0
         source = Path(filepath)
         if source.suffix.lower() not in SUPPORTED_SUFFIXES:
             return False, 0, None
@@ -3942,6 +3981,10 @@ class DocumentAnonymizer:
     ) -> Tuple[bool, int, Optional[Path]]:
         """Eine Arbeitskopie scannen und an Ort und Stelle pseudonymisieren."""
         try:
+            if Path(filepath).suffix.lower() == ".eml":
+                self._removed_images = _strip_inline_images(Path(filepath))
+                if self._removed_images:
+                    logger.warning("%d eingebettete Bilder wurden entfernt.", self._removed_images)
             text = self.extract_text_from_file_strict(filepath)
         except Exception:
             if Path(filepath).suffix.lower() in _WORKING_COPY_SUFFIXES:
@@ -4148,6 +4191,8 @@ class DocumentAnonymizer:
                     result.replacements_total += count
                     if self._review_count:
                         result.review_names[f"file-{index}"] = self._review_count
+                    if self._removed_images:
+                        result.removed_images[f"file-{index}"] = self._removed_images
                 except ArtifactCleanupError:
                     raise
                 except Exception:

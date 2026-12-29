@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Behoben
+- `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet.
 - `.eml`/`.msg` mit Anhang, PDF mit Anhang und Office-Dateien mit ungelesenen Teilen werden abgelehnt, statt als Erfolg zu gelten. Vorschaubilder werden entfernt.
 - `.eml`: Ungelesene Kopfzeilen sowie Vor- und Nachspann werden entfernt; ein im HTML kodierter Name lässt die Datei scheitern.
 - Verworfene Namen erscheinen wieder in der Prüfliste `ner_review_only`. `anonymize_file`/`anonymize_folder` melden ihre Anzahl (Log-Warnung, `AnonymResult.review_names`). Kodierte Namen in Verweisen lassen die Datei scheitern.

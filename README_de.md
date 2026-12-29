@@ -253,7 +253,8 @@ Diese Fälle bleiben in der Ausgabe stehen; bitte von Hand danach suchen:
 
 Weitere Grenzen:
 
-- `.eml` und `.msg` mit irgendeinem Anhang, eingebetteten Bild oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
+- `.eml` und `.msg` mit Anhang oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
+- `.eml`: Eingebettete Bilder (inline oder per `cid` eingebunden, z. B. ein Logo in der Signatur) werden samt Verweis entfernt; die Anzahl steht im Protokoll und in `AnonymResult.removed_images`. Auch ein Bild mit Inhalt (ein inline eingefügtes, abfotografiertes Schreiben) wird entfernt. Bei `.msg` lassen sich eingebettete Bilder nicht sicher von Anhängen unterscheiden, deshalb wird weiter abgelehnt.
 - `own_profile` übergeht die Ersatzwerte des Profils. Ein echter Name, der nur aus diesen Ersatzwörtern besteht, gilt deshalb als sauber.
 - `allow_unverified_media=True` ist eine ausdrückliche Ausnahme: Bilder, eingebettete Objekte und Makros in Office-Dateien werden dann ungelesen veröffentlicht.
 
@@ -276,7 +277,7 @@ Die Qualität der automatischen Personennamenerkennung hängt vom installierten 
 | `.docx` | Absätze, Tabellen und paketweite OOXML-Texte/-Attribute einschließlich Kopf-/Fußzeilen, Kommentaren und Metadaten |
 | `.xlsx` | Zelleninhalte, Datumswerte und OOXML-Attribute inklusive Kommentare, Blatt- und Dokumentmetadaten |
 | `.pdf` | Text wird gelesen und als `<name>.pdf.txt` ausgegeben; PDFs mit Anhang werden abgelehnt |
-| `.eml` | Kopfzeilen und Textteile; Mails mit irgendeinem Anhang werden abgelehnt |
+| `.eml` | Kopfzeilen und Textteile; eingebettete Bilder werden entfernt; Mails mit Anhang werden abgelehnt |
 | `.msg` | Ausgabe als `.txt` (braucht `extract-msg`); Mails mit Anhang werden abgelehnt |
 | `.doc` | Begrenzte externe Textextraktion; sichere Ausgabe als `.txt` |
 
