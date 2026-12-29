@@ -164,3 +164,65 @@ def test_every_dropped_name_is_listed_for_review(tmp_path: Path, monkeypatch, co
                                                  scanned_data={"ner_review_only": ["Brunhild"]})
     assert "Brunhild" not in profile_from_scan.mappings["names"]
     assert "Brunhild" not in profile_from_scan.identity_terms
+
+
+@pytest.mark.parametrize("suffix, content", [
+    (".eml", '<img alt="J&uuml;rgen" src="x.png"><p>Gruss</p>'),
+    (".eml", '<p>Gruss</p><!-- J&#252;rgen -->'),
+    (".eml", '<a href="https://amt.example/?n=Quirin%20Zwetschgenbaum">Akte</a>'),
+    (".md", "[Akte](https://amt.example/J%C3%BCrgen)"),
+])
+def test_encoded_name_in_a_reference_fails_closed(tmp_path: Path, suffix, content):
+    path = tmp_path / f"post{suffix}"
+    if suffix == ".eml":
+        message = mail()
+        message.add_alternative(content, subtype="html")
+        path.write_bytes(message.as_bytes())
+    else:
+        path.write_text(content, encoding="utf-8")
+
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+@pytest.mark.parametrize("suffix", [".docx", ".xlsx"])
+def test_encoded_name_in_a_hyperlink_target_fails_closed(tmp_path: Path, suffix):
+    path = tmp_path / f"a{suffix}"
+    target = "https://amt.example/?n=Quirin%20Zwetschgenbaum"
+    if suffix == ".docx":
+        document = pytest.importorskip("docx").Document()
+        document.add_paragraph("Akte").part.relate_to(target, "http://schemas.example/hyperlink", is_external=True)
+        document.save(str(path))
+    else:
+        workbook = pytest.importorskip("openpyxl").Workbook()
+        workbook.active["A1"] = "Akte"
+        workbook.active["A1"].hyperlink = target
+        workbook.save(str(path))
+
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+def test_plain_name_in_an_xlsx_hyperlink_is_replaced(tmp_path: Path):
+    workbook = pytest.importorskip("openpyxl").Workbook()
+    workbook.active["A1"] = "Akte"
+    workbook.active["A1"].hyperlink = "https://amt.example/7/Zwetschgenbaum"
+    path = tmp_path / "a.xlsx"
+    workbook.save(str(path))
+
+    assert service().anonymize_file(str(path), profile())[0]
+    with zipfile.ZipFile(path) as package:
+        assert not [n for n in package.namelist() if b"Zwetschgenbaum" in package.read(n)]
+
+
+def test_uncertain_names_are_counted_without_naming_them(tmp_path: Path, monkeypatch, caplog):
+    monkeypatch.setattr(core, "detect_person_names_ner", lambda *args, **kwargs: ["Brunhild"])
+    monkeypatch.setattr(core, "_confirmed_names", lambda names, text: [])
+    monkeypatch.setenv("ANONYMIZER_HOME", str(tmp_path / "home"))
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "a.txt").write_text("Brunhild kommt.", encoding="utf-8")
+
+    result = service().anonymize_folder(str(source), profile(), PHRASE, str(tmp_path / "out"))
+
+    assert not result.errors
+    assert result.review_names == {"file-1": 1}
+    assert "1 unsichere" in caplog.text and "Brunhild" not in caplog.text

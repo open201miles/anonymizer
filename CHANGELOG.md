@@ -5,7 +5,7 @@
 ### Behoben
 - `.eml`/`.msg` mit Anhang, PDF mit Anhang und Office-Dateien mit ungelesenen Teilen werden abgelehnt, statt als Erfolg zu gelten. Vorschaubilder werden entfernt.
 - `.eml`: Ungelesene Kopfzeilen sowie Vor- und Nachspann werden entfernt; ein im HTML kodierter Name lässt die Datei scheitern.
-- Verworfene Namen erscheinen wieder in der Prüfliste `ner_review_only`.
+- Verworfene Namen erscheinen wieder in der Prüfliste `ner_review_only`. `anonymize_file`/`anonymize_folder` melden ihre Anzahl (Log-Warnung, `AnonymResult.review_names`). Kodierte Namen in Verweisen lassen die Datei scheitern.
 - `.eml`: Der Absender bleibt nach Anonymisierung und Rückübersetzung erhalten.
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 

@@ -219,7 +219,7 @@ sequenceDiagram
 - Deanonymized plaintext folders must not be written to known cloud sync paths.
 - Automatic person name recognition operates fail-closed by default: if spaCy or configured language models are missing, the scan terminates. A reduced mode must be explicitly opted into with `require_ner=False`.
 - Name detection combines spaCy NER, forms of address and a first-name list. By default (`confirm_names=True`) only names confirmed by the German model, the list or a form of address are replaced.
-- **Review list:** Names that were recognised but rejected are returned in `ner_review_only`. They are not replaced; check them by hand. A review entry is not a residue finding.
+- **Review list:** Names that were recognised but rejected are returned in `ner_review_only`. They are not replaced; check them by hand. A review entry is not a residue finding. `anonymize_file` and `anonymize_folder` report only the count; call `scan_*` beforehand to see the names.
 - Embedded media (`word/media`, `xl/media`) in DOCX/XLSX halts publication by default (no OCR guarantee). An optional trusted reference template (`trusted_template_path`) allows specific media entries whose SHA-256 hash matches the template byte-for-byte.
 - PDFs are written as text; the original layout cannot be restored from it.
 

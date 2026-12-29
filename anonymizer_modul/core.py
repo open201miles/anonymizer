@@ -15,6 +15,7 @@ import html
 import itertools
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,6 +29,7 @@ from functools import lru_cache
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from urllib.parse import unquote
 
 from defusedxml import ElementTree
 
@@ -98,6 +100,9 @@ except Exception as _spacy_import_error:
 # ═══════════════════════════════════════════════════════════════
 # Datenklassen
 # ═══════════════════════════════════════════════════════════════
+
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class AnonymProfile:
@@ -185,6 +190,7 @@ class AnonymResult:
     skipped_files: int = 0
     errors: List[str] = field(default_factory=list)
     replacements_total: int = 0
+    review_names: Dict[str, int] = field(default_factory=dict)  # je Datei nur die Anzahl unsicherer Namen
 
 
 @dataclass
@@ -2216,6 +2222,8 @@ def _extract_xml_payload_text(data: bytes) -> str:
                 values.append(candidate)
 
     for elem in root.iter():
+        if elem.get("TargetMode") == "External":
+            values.append(elem.get("Target", ""))  # Linkziele immer: mit Ziffern fielen sie sonst durchs Raster
         if elem.text:
             append_if_textual(elem.text)
         if elem.tail:
@@ -2240,7 +2248,9 @@ def _extract_ooxml_package_text(path: Path) -> str:
         for info in infos:
             if _LAYOUT_PART.search(info.filename):
                 continue
-            if info.filename.casefold().endswith((".xml", ".rels", ".vml")) and not info.filename.startswith(_BODY_PARTS):
+            # Auch die .rels neben den Blaettern: dort stehen die Linkziele.
+            if info.filename.casefold().endswith((".xml", ".rels", ".vml")) and (
+                    info.filename.endswith(".rels") or not info.filename.startswith(_BODY_PARTS)):
                 extracted = _extract_xml_payload_text(archive.read(info))
                 extracted = _TECHNICAL_VALUE.sub("", extracted)
                 if extracted:
@@ -2303,7 +2313,8 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
                     continue  # Bild der ersten Seite, niemand kann es pruefen
                 if info.filename == "_rels/.rels":
                     data = re.sub(rb'<Relationship [^>]*Target="/?docProps/thumbnail[^>]*/>', b"", data)
-                if lower_name.endswith((".xml", ".rels", ".vml")) and not info.filename.startswith(_BODY_PARTS):
+                if lower_name.endswith((".xml", ".rels", ".vml")) and (
+                        lower_name.endswith(".rels") or not info.filename.startswith(_BODY_PARTS)):
                     data, occurrences = _rewrite_xml_payload(data, replacements)
                     count += occurrences
                 target.writestr(info, data)
@@ -3943,6 +3954,9 @@ class DocumentAnonymizer:
             whitelist=profile.whitelist,
             confirm_names=True,
         )
+        self._review_count = len(set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
+        if self._review_count:
+            logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         self._add_scanned_mappings(profile.mappings, scanned, whitelist=profile.whitelist, source_text=text)
         profile.identity_terms = sorted(set(profile.identity_terms or []) | set(
             self._scan_identity_terms(scanned, profile.whitelist, text)
@@ -4132,6 +4146,8 @@ class DocumentAnonymizer:
                     shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
                     result.anonymized_files += 1
                     result.replacements_total += count
+                    if self._review_count:
+                        result.review_names[f"file-{index}"] = self._review_count
                 except ArtifactCleanupError:
                     raise
                 except Exception:
@@ -4538,6 +4554,10 @@ class DocumentAnonymizer:
 
     @staticmethod
     def _has_unmasked_sensitive_findings(text: str, profile: AnonymProfile) -> bool:
+        # Auch hinter HTML-Entities und URL-Kodierung (Linkziele, alt/title, Kommentare) darf nichts stehen.
+        decoded = html.unescape(unquote(text))
+        if decoded != text and DocumentAnonymizer._has_unmasked_sensitive_findings(decoded, profile):
+            return True
         normalized_text = PLACEHOLDER_PATTERN.sub(
             lambda match: " " * len(match.group(0)), unicodedata.normalize("NFC", text))
         originals = {
