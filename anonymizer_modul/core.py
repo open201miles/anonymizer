@@ -1878,6 +1878,41 @@ def _name_pieces(candidate: str) -> List[str]:
     return full if full and full[0] == parts[0] else [candidate.strip()]
 
 
+# Ein einzelner Zeilenumbruch oder Spaltenabstand zwischen zwei Woertern; eine Leerzeile bleibt Grenze
+_FLOW = re.compile("(?<=\\S)(?:[ \\t\\u00a0]*\\r?\\n[ \\t\\u00a0]*|[ \\t\\u00a0]+)(?=\\S)")
+
+
+def _pieces_in_source(name: str, text: str, others: List[str]) -> List[str]:
+    """Ein Treffer aus der fliessenden Lesart, gegen den Umbruch im Original geprueft (siehe `_name_pieces`)."""
+    if name in text:
+        return [name]
+    source = re.search(r"\s+".join(map(re.escape, name.split())), text)
+    if not source:
+        return [name]
+    segments = [line.strip() for line in source.group(0).splitlines()]
+    if len(segments) > 1 and set(segments) <= {line.strip() for line in text.splitlines()}:
+        return []  # Zellen untereinander ("Name", "Telefon"), kein weicher Umbruch
+    head = _NAME_BREAK.split(source.group(0))[0].strip()
+    if head != source.group(0).strip() and any(other != name and other.endswith(f" {head}") for other in others):
+        return []  # "Zwetschgenbaum Logopaedie": Nachname eines schon gefundenen Namens plus das Wort dahinter
+    pieces = _name_pieces(source.group(0))
+    return [name] if pieces == [source.group(0).strip()] else [" ".join(piece.split()) for piece in pieces]
+
+
+# Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
+_SPLIT_GAP = r"(?:[ \t\u00a0]*(?:<[^>\n]*>[ \t\u00a0]*)+|\t|[ \u00a0]{2,})"
+
+
+def _split_off_surnames(names: List[str], text: str) -> List[str]:
+    """Nachnamen, die nur ein Tag oder eine Spalte vom Vornamen trennt: zum Pruefen nennen.
+
+    Ersetzt wird ueber ein Tag hinweg nie; ohne diesen Hinweis bliebe der Nachname wortlos stehen.
+    """
+    pairs = {(name.split()[0], name.split()[-1] if " " in name else r"[A-ZÄÖÜ][\w-]+") for name in names}
+    return [found.group(1) for first, last in pairs for found in re.finditer(
+        rf"(?<!\w){re.escape(first)}{_SPLIT_GAP}({last if last.startswith('[') else re.escape(last)})(?!\w)", text)]
+
+
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                             fail_on_ambiguous: bool = False, rejected: Optional[set] = None) -> List[str]:
     """
@@ -3510,8 +3545,13 @@ class DocumentAnonymizer:
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
         rejected: set = set()
-        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
-                                                rejected=rejected):
+        # Zweite Lesart nur fuer die Suche: weich umbrochene Zeilen und Spalten als laufender Satz.
+        flat = _FLOW.sub(" ", text)
+        search_text = text if flat == text else f"{text}\n\n{flat}"
+        candidates = detect_person_names_ner(search_text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
+                                             rejected=rejected)
+        for raw_name in dict.fromkeys(piece for found_name in candidates
+                                      for piece in _pieces_in_source(found_name, text, candidates)):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
@@ -3522,10 +3562,11 @@ class DocumentAnonymizer:
                 continue
             _append_unique(ner_names, name)
         if confirm_names:
-            confirmed = _confirmed_names(ner_names, text)
+            confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
         found["ner_person_names"] = ner_names
+        rejected.update(_split_off_surnames(ner_names, text))
         found["ner_review_only"] = sorted(rejected - set(ner_names))
         found["emails"] = _find_sensitive_emails(text, [*ner_names, *found["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms or [], found), trusted_names=known_names or [])

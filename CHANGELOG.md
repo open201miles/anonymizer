@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Behoben
+- Namen, die nur das Modell findet, bleiben seltener still stehen: Gesucht wird zusätzlich in einer Lesart, in der ein einzelner Zeilenumbruch oder ein Spaltenabstand wie ein Leerzeichen zählt (Leerzeile bleibt Grenze; Zellen untereinander werden nicht verbunden). Steht nach der Ersetzung ein Nachname nur durch ein Tag oder eine Spalte vom Vornamen getrennt, erscheint er in der Prüfliste.
 - Ein Name reicht nicht mehr über eine Zeile, Zelle oder Spalte: Beginnt ein Treffer mit einem vollen Namen, verschwinden die Wörter dahinter nicht mehr mit (auch in der übrigen Akte). Ein `<br>` trennt in HTML-Mails wie die anderen Block-Grenzen.
 - `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS (auch in `<object data=…>`). Aus dem Textteil verschwinden nur Klammern mit Dateiname, `cid` oder alt-Text eines entfernten Bildes; der übrige Fließtext bleibt Zeichen für Zeichen erhalten.
 - Die Namenserkennung greift nie über eine HTML-Tag-Grenze; vorher konnte ein Treffer wie `Text.</p` das Markup zerstören.
