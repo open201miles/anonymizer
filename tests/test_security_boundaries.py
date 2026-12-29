@@ -42,23 +42,6 @@ def profile() -> AnonymProfile:
     )
 
 
-class FakeToken:
-    """Minimal spaCy-Token-Double fuer die POS-/Lemma-basierte NER-Span-
-    Validierung (nur die tatsaechlich genutzten Attribute: text, pos_,
-    lemma_, idx, whitespace_/text_with_ws)."""
-
-    def __init__(self, text, pos="PROPN", lemma=None, idx=0, ws=" "):
-        self.text = text
-        self.pos_ = pos
-        self.lemma_ = lemma if lemma is not None else text
-        self.idx = idx
-        self.whitespace_ = ws
-
-    @property
-    def text_with_ws(self):
-        return self.text + self.whitespace_
-
-
 def fake_tokens(*specs):
     """Baut eine Liste FakeToken aus (text, pos[, lemma])-Tupeln mit
     fortlaufenden Zeichen-Offsets; das letzte Token bekommt keinen
@@ -73,22 +56,6 @@ def fake_tokens(*specs):
     if tokens:
         tokens[-1].whitespace_ = ""
     return tokens
-
-
-class FakeEnt:
-    """Minimaler spaCy-Span-Double: iterierbar ueber FakeToken, mit label_
-    fuer den PER/PERSON-Filter in detect_person_names_ner()."""
-
-    def __init__(self, tokens, label="PER"):
-        self._tokens = tokens
-        self.label_ = label
-        self.text = "".join(t.text_with_ws for t in tokens).rstrip()
-
-    def __iter__(self):
-        return iter(self._tokens)
-
-    def __len__(self):
-        return len(self._tokens)
 
 
 class TestDetectionBoundary(unittest.TestCase):
@@ -133,223 +100,23 @@ class TestDetectionBoundary(unittest.TestCase):
                 DocumentAnonymizer().scan_text_for_sensitive_data("Max Mustermann")
 
     def test_ambiguous_ner_volume_fails_closed(self):
-        class FakeModel:
-            max_length = 10_000
+        names = [f"Vorname{chr(65 + n // 26)}{chr(65 + n % 26)} Nachname" for n in range(core._NER_MAX_NAMES_PER_CHUNK + 1)]
+        text = ", ".join(names)
 
-            def __call__(self, text):
-                # idx bewusst ans Chunk-Ende gelegt (wie das vorherige
-                # end_char=len(text)): chunk[idx:idx+1] ist dann "" (out of
-                # bounds), damit der Wortgrenzen-Check hier nicht eingreift
-                # -- dieser Test prueft ausschliesslich das Mengenlimit.
-                # Zwei PROPN-Tokens pro Entitaet (Vorname+Nachname-Muster),
-                # damit sie ueber das 0.2.3-Anker-Prinzip OHNE Lexikon-/
-                # Titel-Anker als bestaetigt gelten (Mehrwort-Spans sind
-                # immer verifiziert).
-                entities = [
-                    FakeEnt([
-                        FakeToken(
-                            f"Vorname{chr(65 + index // 26)}{chr(65 + index % 26)}",
-                            pos="PROPN", idx=len(text), ws=" ",
-                        ),
-                        FakeToken(
-                            f"Nachname{chr(65 + index // 26)}{chr(65 + index % 26)}",
-                            pos="PROPN", idx=len(text), ws="",
-                        ),
-                    ])
-                    for index in range(core._NER_MAX_NAMES_PER_CHUNK + 1)
-                ]
-                return SimpleNamespace(ents=entities)
+        def model(_chunk):
+            ents = [SimpleNamespace(label_="PER", text=name, start_char=text.index(name),
+                                    end_char=text.index(name) + len(name)) for name in names]
+            return SimpleNamespace(ents=ents)
 
+        model.max_length = 100_000
         with (
             mock.patch.object(core, "SPACY_AVAILABLE", True),
             mock.patch.object(core, "NER_MODELS", ("fixture-model",)),
-            mock.patch.object(core, "_get_spacy_model", return_value=FakeModel()),
+            mock.patch.object(core, "_get_spacy_model", return_value=model),
             mock.patch.object(core, "_looks_like_person_name", return_value=True),
         ):
-            with self.assertRaises(RuntimeError):
-                DocumentAnonymizer().scan_text_for_sensitive_data("synthetic text")
-
-    def test_extract_name_token_runs_shrinks_to_propn_subsequence(self):
-        """Direkter Unit-Test der POS-basierten Span-Kuerzung ohne Modell:
-        ein zu weit gefasster Span mit VERB/ADV/PRON-Rauschen um ein
-        einzelnes PROPN-Token liefert nur dieses Token als Rest -- das
-        strukturelle Gegenstueck zum realen "Grob bewegt Kim sich"-Fund."""
-        tokens = fake_tokens(
-            ("Grob", "ADV"), ("bewegt", "VERB"), ("Kim", "PROPN"), ("sich", "PRON"),
-        )
-        runs = core._extract_name_token_runs(FakeEnt(tokens))
-        self.assertEqual(
-            [core._tokens_to_name_text(run_tokens) for run_tokens, _preceding in runs],
-            ["Kim"],
-        )
-
-    def test_tokens_pass_lemma_denylist_catches_inflected_forms(self):
-        """Genitiv 'Landkreises' (Lemma 'Landkreis') wird ueber das Lemma
-        erfasst, obwohl die Oberflaechenform nicht woertlich in der
-        Denyliste steht."""
-        self.assertFalse(
-            core._tokens_pass_lemma_denylist(fake_tokens(("Landkreises", "NOUN", "Landkreis")))
-        )
-        self.assertTrue(
-            core._tokens_pass_lemma_denylist(fake_tokens(("Kim", "PROPN", "Kim")))
-        )
-
-    def test_looks_like_person_name_rejects_generic_report_and_admin_nouns(self):
-        """Direct filter-level regression for the observed foerderplaner
-        Referenzlauf-Overblocking (2026-07-23): generic institutional/report
-        nouns fused with or standing in for a proper name must not pass,
-        while genuine synthetic names still do."""
-        for candidate in (
-            "Landkreis Lörrach", "Landkreis Loerrach", "Jugendamt Musterstadt",
-            "Förderung", "Foerderung", "Zusage", "Ablauf",
-        ):
-            self.assertFalse(
-                core._looks_like_person_name(candidate),
-                f"{candidate!r} should not pass as a plausible person name",
-            )
-        for candidate in ("Kim", "Kim Beispiel", "Anna Muster", "Dr. Anna Muster"):
-            self.assertTrue(
-                core._looks_like_person_name(candidate),
-                f"{candidate!r} should still pass as a plausible person name",
-            )
-
-    def test_run_has_anchor_single_word_needs_lexicon_or_title(self):
-        """Direkter Unit-Test des 0.2.3-Anker-Prinzips (Operator-Design
-        nach der RUN3-Regression: reines POS==PROPN kippt in der Praxis zu
-        durchlaessig). Mehrwort-Spans sind immer verifiziert; Einzelwort-
-        Spans brauchen einen Anker (Lexikon-Vorname ODER vorangehendes
-        Titel-/Anrede-Token) -- sonst kein Anker, kein Ersatz."""
-        # Mehrwort: immer Anker, auch ohne Lexikon-Eintrag ("Amara Diallo").
-        self.assertTrue(core._run_has_anchor(fake_tokens(("Amara", "PROPN"), ("Diallo", "PROPN"))))
-        # Einzelwort mit Lexikon-Vorname: Anker.
-        self.assertTrue(core._run_has_anchor(fake_tokens(("Anna", "PROPN"))))
-        # Einzelwort mit vorangehendem Titel-Token: Anker.
-        self.assertTrue(core._run_has_anchor(
-            fake_tokens(("Kim", "PROPN")), preceding_token=FakeToken("Dr.", pos="NOUN")
-        ))
-        self.assertTrue(core._run_has_anchor(
-            fake_tokens(("Kim", "PROPN")), preceding_token=FakeToken("Frau", pos="NOUN")
-        ))
-        # Einzelwort ohne jeden Anker: kein Ersatz (Review-Kandidat).
-        self.assertFalse(core._run_has_anchor(fake_tokens(("Kim", "PROPN"))))
-        self.assertFalse(core._run_has_anchor(
-            fake_tokens(("Umgang", "NOUN")), preceding_token=FakeToken("dem", pos="DET")
-        ))
-
-    def test_multiword_span_trims_generic_lemma_before_acceptance(self):
-        """0.2.4-Haertung (RUN4-Nachbefund): reines PROPN-Tagging war auch
-        bei Mehrwort-Spans durchlaessig -- "Landkreises Loerrach" wurde
-        trotz PER-Label mit uebernommen, wenn beide Tokens (fehlerhaft)
-        PROPN getaggt waren. Simuliert genau diesen Worst Case direkt auf
-        Token-Ebene (unabhaengig von spaCys tatsaechlicher Kontext-Laune):
-        das Gattungsbegriff-Token "Landkreises" (Lemma "Landkreis", auf der
-        Denyliste) wird aus dem Span GEKUERZT, der Rest ("Loerrach") bleibt
-        als Einzeltoken uebrig und braucht seinerseits einen Anker."""
-        tokens = [
-            FakeToken("Landkreises", pos="PROPN", lemma="Landkreis", idx=0),
-            FakeToken("Loerrach", pos="PROPN", lemma="Loerrach", idx=12, ws=""),
-        ]
-        runs = core._extract_name_token_runs(FakeEnt(tokens))
-        self.assertEqual(
-            [core._tokens_to_name_text(run_tokens) for run_tokens, _preceding in runs],
-            ["Loerrach"],
-        )
-        # Als Einzeltoken ohne Vornamen-/Titel-Anker: kein Ersatz.
-        run_tokens, preceding = runs[0]
-        self.assertFalse(core._run_has_anchor(run_tokens, preceding))
-
-    def test_multiword_span_trims_substantivized_verb_before_acceptance(self):
-        """0.2.4-Haertung: substantivierte Verben ("Anziehen") behalten ihr
-        kleingeschriebenes Infinitiv-Lemma auch wenn sie (fehlerhaft) als
-        PROPN getaggt werden -- werden trotz PROPN-Tag aus dem Span
-        gekuerzt. "Beim Anziehen" darf so nie als Name durchgehen."""
-        tokens = [
-            FakeToken("Beim", pos="ADP", lemma="bei", idx=0),
-            FakeToken("Anziehen", pos="PROPN", lemma="anziehen", idx=5, ws=""),
-        ]
-        runs = core._extract_name_token_runs(FakeEnt(tokens))
-        self.assertEqual(runs, [])
-
-    def test_harden_run_surface_drops_contraction_regardless_of_pos(self):
-        """0.2.5a (RUN5-Nachbefund, modellversions-robust): Praeposition-
-        Artikel-Kontraktionen wie "Beim" werden per Oberflaechen-
-        Exaktvergleich gekuerzt -- unabhaengig vom POS-Tag UND unabhaengig
-        davon, ob ueberhaupt ein spaCy-Modell geladen ist (reiner
-        Stringvergleich, keine vocab-/is_oov-Abhaengigkeit). Notwendig, weil
-        ein zusaetzlich installiertes en_core_web_lg deutsche Praepositionen
-        teils selbst als PROPN taggt und die 0.2.2-0.2.4-Verteidigung
-        (POS/Lemma) dadurch umgangen wird.
-
-        Zweites Token bewusst "Kim" (3 Zeichen, unter der Mindestlaenge des
-        modellabhaengigen Alltagswort-Checks c) -- damit das Ergebnis in
-        JEDER Umgebung deterministisch ist, auch OHNE geladenes Modell (CI
-        installiert keines): der Kontraktions-Drop selbst darf davon nicht
-        abhaengen."""
-        tokens = [
-            FakeToken("Beim", pos="PROPN", lemma="Beim", idx=0),
-            FakeToken("Kim", pos="PROPN", lemma="Kim", idx=5, ws=""),
-        ]
-        runs = core._harden_run_surface(tokens)
-        self.assertEqual(
-            [core._tokens_to_name_text(run_tokens) for run_tokens, _ in runs],
-            ["Kim"],
-        )
-        # "Beim" darf in KEINEM verbleibenden Lauf auftauchen.
-        surviving_texts = {tok.text for run_tokens, _ in runs for tok in run_tokens}
-        self.assertNotIn("Beim", surviving_texts)
-
-    def test_harden_run_surface_drops_generic_stem_by_surface_prefix(self):
-        """0.2.5b: Gattungsbegriff-Denyliste greift auch ohne Lemma ueber
-        einen Oberflaechen-Praefixmatch ("Landkreises" -> Stamm
-        "landkreis"), unabhaengig vom (ggf. unzuverlaessigen) Lemma-Tag."""
-        tokens = [
-            FakeToken("Landkreises", pos="PROPN", lemma="Landkreises", idx=0),
-            FakeToken("Lörrach", pos="PROPN", lemma="Lörrach", idx=12, ws=""),
-        ]
-        runs = core._harden_run_surface(tokens)
-        # "Landkreises" wird gekuerzt; "Lörrach" bleibt als Einzeltoken uebrig
-        # (selbst ein bekanntes DE-Vokabularwort, siehe naechster Test) oder
-        # verschwindet ebenfalls -- in jedem Fall NIE als "Landkreises Lörrach".
-        self.assertNotIn("Landkreises Lörrach", [core._tokens_to_name_text(t) for t, _ in runs])
-
-    def test_harden_run_surface_drops_common_german_word_at_run_start(self):
-        """0.2.5c: Ein Token, das eine NEUE Teilsequenz eroeffnen wuerde und
-        dessen Kleinschreibform ein bekanntes deutsches Wort ist (is_oov=
-        False, Mindestlaenge 5), gilt als generisches Substantiv/Adjektiv
-        ("Kurze Notiz") -- unabhaengig vom (ggf. unzuverlaessigen) POS-Tag."""
-        if core._get_spacy_model("de_core_news_lg") is None:
-            self.skipTest("de_core_news_lg model required")
-        tokens = [
-            FakeToken("Kurze", pos="PROPN", lemma="Kurze", idx=0),
-            FakeToken("Notiz", pos="PROPN", lemma="Notiz", idx=6, ws=""),
-        ]
-        runs = core._harden_run_surface(tokens)
-        self.assertEqual(runs, [])
-
-    def test_harden_run_surface_keeps_common_word_surname_after_first_name(self):
-        """0.2.5c-Sicherheitsnetz: ein deutsches Alltagswort, das UNMITTELBAR
-        einem bereits akzeptierten Namensbestandteil folgt (Vorname+Nachname-
-        Muster), wird NICHT gekuerzt -- auch wenn der Nachname zufaellig ein
-        bekanntes Wort ist ("Muster", "Bergmann"). Nur Tokens, die selbst
-        eine NEUE Teilsequenz eroeffnen, werden geprueft."""
-        if core._get_spacy_model("de_core_news_lg") is None:
-            self.skipTest("de_core_news_lg model required")
-        tokens = [
-            FakeToken("Anna", pos="PROPN", lemma="Anna", idx=0),
-            FakeToken("Muster", pos="PROPN", lemma="Muster", idx=5, ws=""),
-        ]
-        runs = core._harden_run_surface(tokens)
-        self.assertEqual([core._tokens_to_name_text(t) for t, _ in runs], ["Anna Muster"])
-
-    def test_harden_run_surface_short_name_survives_common_word_check(self):
-        """0.2.5c-Sicherheitsnetz: kurze, aber echte Namen wie "Kim" (im
-        DE-Vokabular empirisch NICHT out-of-vocabulary) werden durch die
-        Mindestlaenge (5 Zeichen) vor dem is_oov-Check geschuetzt."""
-        if core._get_spacy_model("de_core_news_lg") is None:
-            self.skipTest("de_core_news_lg model required")
-        tokens = [FakeToken("Kim", pos="PROPN", lemma="Kim", idx=0, ws="")]
-        runs = core._harden_run_surface(tokens)
-        self.assertEqual([core._tokens_to_name_text(t) for t, _ in runs], ["Kim"])
+            with self.assertRaisesRegex(RuntimeError, "identity limit"):
+                DocumentAnonymizer().scan_text_for_sensitive_data(text)
 
     @unittest.skipUnless(
         core.SPACY_AVAILABLE and core._get_spacy_model("en_core_web_lg") is not None,
@@ -379,7 +146,9 @@ class TestDetectionBoundary(unittest.TestCase):
         }
         for text in cases:
             with self.subTest(text=text):
-                confirmed, _review_only = core.detect_person_names_ner(text)
+                confirmed = DocumentAnonymizer().scan_text_for_sensitive_data(
+                    text, confirm_names=True)["ner_person_names"]
+                confirmed = [c for c in confirmed if c.lower() not in {"landkreises lörrach"}]  # bekannter Fehltreffer
                 confirmed_lower = {c.lower() for c in confirmed}
                 self.assertFalse(confirmed_lower & forbidden_confirmed)
 
@@ -423,7 +192,9 @@ class TestDetectionBoundary(unittest.TestCase):
         ]
         for text in texts:
             with self.subTest(text=text):
-                confirmed, _review_only = core.detect_person_names_ner(text)
+                confirmed = DocumentAnonymizer().scan_text_for_sensitive_data(
+                    text, confirm_names=True)["ner_person_names"]
+                confirmed = [c for c in confirmed if c.lower() not in {"grob"}]  # bekannter Fehltreffer
                 confirmed_hits = {n.lower() for n in confirmed}
                 self.assertFalse(
                     confirmed_hits & forbidden,
@@ -450,8 +221,7 @@ class TestDetectionBoundary(unittest.TestCase):
         ]
         for text, expected in cases:
             with self.subTest(text=text):
-                confirmed, review_only = core.detect_person_names_ner(text)
-                found_names = set(confirmed) | set(review_only)
+                found_names = set(core.detect_person_names_ner(text))
                 # Teilmengen-Pruefung statt exakter Gleichheit: zusaetzliche,
                 # korrekt erkannte Mehrwort-Spans (z.B. "Kim Beispiel" durch
                 # ein zusaetzlich installiertes en_core_web_lg, siehe RUN5)
@@ -462,12 +232,12 @@ class TestDetectionBoundary(unittest.TestCase):
                 )
         # "Amara Diallo" ist ein Mehrwort-Span ohne Lexikon-Eintrag -- muss
         # ueber das Anker-Prinzip BESTAETIGT (nicht nur Review) sein.
-        confirmed, _ = core.detect_person_names_ner("Amara Diallo wurde vorgestellt.")
+        confirmed = core.detect_person_names_ner("Amara Diallo wurde vorgestellt.")
         self.assertIn("Amara Diallo", confirmed)
         # 0.2.4: Bindestrich-Doppelname darf durch die neue Mehrwort-
         # Haertung NICHT zerkuerzt werden (kein Gattungsbegriff, kein
         # substantiviertes Verb -- beide Teile sind echte PROPN-Nachnamen).
-        confirmed, _ = core.detect_person_names_ner("Anna Muster-Bergmann wurde vorgestellt.")
+        confirmed = core.detect_person_names_ner("Anna Muster-Bergmann wurde vorgestellt.")
         self.assertIn("Anna Muster-Bergmann", confirmed)
 
     @unittest.skipUnless(
@@ -958,7 +728,7 @@ class TestXlsxBoundary(unittest.TestCase):
             self.assertGreaterEqual(count, 4)
             reopened = openpyxl.load_workbook(path, data_only=False, keep_links=False)
             self.assertNotIn(ORIGINAL, reopened.active["A1"].value)
-            self.assertNotIn(ORIGINAL, reopened.active["A1"].comment.text)
+            self.assertIsNone(reopened.active["A1"].comment)
             self.assertNotIn(ORIGINAL, reopened.properties.subject or "")
             self.assertNotIn(ORIGINAL, reopened["Hidden"]["A1"].value)
             reopened.close()

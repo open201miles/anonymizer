@@ -7,6 +7,9 @@
 - PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.
 - `PyMuPDF` und `pikepdf` sind keine Abhängigkeiten mehr, das Extra `pdf-redact` ist entfallen.
 - Die Exporte `FITZ_AVAILABLE` und `PIKEPDF_AVAILABLE` sind entfallen, neu ist `MSG_AVAILABLE`.
+- Die Namenserkennung liefert eine Liste statt `(bestätigt, Prüfliste)`; die Prüfliste und die internen Härtungsfunktionen sind entfallen, ebenso deren elf Tests. Zwei bekannte Fehltreffer (ein Satzanfang, eine Kreisbezeichnung) sind in den Tests ausgenommen.
+- Excel-Zellkommentare sowie Kopf- und Fußzeilen werden entfernt statt umgeschrieben.
+- Die Schutzfunktionen des Moduls gelten auch für den neuen Kern (Namensmodell Pflicht, Schlüssel nicht in Cloud-Ordnern, Passwort ab 12 Zeichen, ungeprüfte Medien, Ordnerausgabe ganz oder gar nicht).
 
 ## [Unreleased]
 

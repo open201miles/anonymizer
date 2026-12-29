@@ -10,19 +10,26 @@ AES-verschlüsselt in einer lokalen Schlüsseldatei. Formate: .docx, .doc, .txt,
 Abhängigkeiten: siehe pyproject.toml (cryptography, defusedxml; Extras docx, excel, pdf, ner).
 """
 
+import hashlib
 import itertools
 import io
 import json
 import os
 import re
 import secrets
+import shutil
+import stat
 import string
+import tempfile
 import unicodedata
+import zipfile
 from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+
+from defusedxml import ElementTree
 
 # AES-Verschluesselung
 try:
@@ -83,7 +90,7 @@ try:
     SPACY_AVAILABLE = True
 except Exception as _spacy_import_error:
     SPACY_AVAILABLE = False
-    print(f"[WARN] spaCy nicht verfuegbar ({_spacy_import_error}) -- NER-Namenserkennung deaktiviert")
+    print(f"[WARN] spaCy nicht verfügbar ({_spacy_import_error}) -- NER-Namenserkennung deaktiviert")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -112,6 +119,60 @@ class AnonymProfile:
     # konsistent bleiben.
     whitelist: List[str] = field(default_factory=list)
     identity_terms: List[str] = field(default_factory=list)
+
+    def validate_reverse_mapping(self) -> None:
+        """Check this snapshot without changing it or exposing its values.
+
+        A successful check covers the mapping entries, not arbitrary surrounding
+        text, document coverage or the caller's authority to restore a report.
+        """
+        error = "invalid reverse mapping"
+        if not isinstance(self.mappings, dict):
+            raise TypeError(error)
+        pairs = set()
+        for category in self.mappings.values():
+            if not isinstance(category, dict):
+                raise TypeError(error)
+            for original, alias in category.items():
+                if not all(isinstance(v, str) and v.strip() for v in (original, alias)):
+                    raise ValueError(error)
+                pairs.add((original, alias))
+
+        # Collapse only exact duplicate registrations. Check both directions
+        # before any dict inversion or category merge could hide a conflict.
+        values = {value for pair in pairs for value in pair}
+        if not pairs or len(values) != 2 * len(pairs):
+            raise ValueError(error)
+        # create_profile also registers the first and last names separately.
+        # Only allow overlaps whose whole and component substitutions agree
+        # exactly in both directions. The bijection above rules out aliases
+        # shared by different originals, even across categories.
+        components = {}
+        names = self.mappings.get("names", {})
+        for original, alias in names.items():
+            if re.fullmatch(r"\w+ \w+", original) and re.fullmatch(r"\w+ \w+", alias):
+                parts = original.split()
+                if [names.get(part) for part in parts] == alias.split():
+                    components[original] = parts
+                    components[alias] = alias.split()
+
+        for value in values:
+            pattern = _mapping_pattern(value)
+            if not pattern.fullmatch(value):
+                raise ValueError(error)
+            if any(
+                pattern.search(other) for other in values
+                if other != value and value not in components.get(other, ())
+            ):
+                raise ValueError(error)
+
+
+def _mapping_pattern(old: str) -> re.Pattern[str]:
+    # RFC email domains are case-insensitive and real documents commonly vary
+    # the local-part casing as well. Keep name replacement conservative, but
+    # make discovered email mappings cover every spelling variant.
+    flags = re.IGNORECASE if EMAIL_PATTERN.fullmatch(old) else 0
+    return re.compile(r'\b' + re.escape(old) + r'\b', flags)
 
 
 @dataclass
@@ -1692,7 +1753,8 @@ def ner_ready() -> Tuple[bool, str]:
     return True, ""
 
 
-def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None) -> List[str]:
+def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
+                            fail_on_ambiguous: bool = False) -> List[str]:
     """
     Erkennt Personennamen im Text via spaCy-NER (DE+EN kombiniert).
 
@@ -1758,6 +1820,8 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None) ->
                 chunk_names.add(name)
 
             if len(chunk_names) > _NER_MAX_NAMES_PER_CHUNK:
+                if fail_on_ambiguous:
+                    raise RuntimeError("NER result exceeds the reviewed per-section identity limit")
                 print(
                     f"[WARN] NER ({model_name}): {len(chunk_names)} Personennamen in einem "
                     f"Textabschnitt gefunden (> {_NER_MAX_NAMES_PER_CHUNK}) -- vermutlich "
@@ -1832,7 +1896,10 @@ def _find_sensitive_emails(text: str, known_names: Iterable[str], whitelist: Ite
         # A terminal domain label is not evidence of a profile identity.
         domain_identity = domain.rpartition(".")[0]
         address_parts = set(re.findall(r"[a-z]+", normalize(local + " " + domain_identity)))
-        if (email not in found and (_is_private_email_domain(domain) or name_parts.intersection(local_parts)
+        # "vorname.nachname@" ist auch bei unbekannter Domain eine Person; Funktionspostfächer bleiben.
+        personal = (re.fullmatch(r"[a-z]+[._][a-z]{2,}", normalize(local))
+                    and not any(len(part) > 2 and part in normalize(" ".join(allowed)) for part in local_parts))
+        if (email not in found and (personal or _is_private_email_domain(domain) or name_parts.intersection(local_parts)
                 or trusted_parts.intersection(address_parts)
                 or trusted_compounds.intersection(address_parts)
                 or any(name in compact for name in full_names)
@@ -1898,9 +1965,341 @@ def get_local_keys_dir() -> Path:
     return keys_dir.resolve(strict=True)
 
 
+SUPPORTED_SUFFIXES = frozenset({".docx", ".doc", ".txt", ".md", ".pdf", ".xlsx", ".eml", ".msg"})
+_CLIENT_ID_PATTERN = re.compile(r"K_[A-Za-z0-9][A-Za-z0-9_-]{2,63}\Z")
+_MAX_INPUT_BYTES = 100 * 1024 * 1024
+_MAX_KEY_FILE_BYTES = 10 * 1024 * 1024
+_MAX_ARCHIVE_ENTRIES = 10_000
+_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
+_MAX_ARCHIVE_RATIO = 200
+_CLOUD_PATH_MARKERS = (
+    "onedrive", "dropbox", "google drive", "googledrive", "icloud drive",
+    "box sync", "nextcloud",
+)
+_UNVERIFIED_PACKAGE_PREFIXES = (
+    "word/media/", "word/embeddings/", "word/activeX/",
+    "xl/media/", "xl/embeddings/", "xl/activeX/",
+)
+# Nur Bild-/Medien-Einträge (nicht Embeddings/ActiveX) dürfen ueberhaupt gegen
+# ein vertrauenswürdiges Template freigegeben werden; die anderen Praefixe in
+# _UNVERIFIED_PACKAGE_PREFIXES bleiben unconditional gesperrt.
+_TRUSTED_MEDIA_PREFIXES = ("word/media/", "xl/media/")
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_cloud_path(path: Path) -> bool:
+    """Conservative local-path guard for secrets and restored plaintext."""
+    resolved = str(path.expanduser().resolve(strict=False)).casefold()
+    if any(marker in resolved for marker in _CLOUD_PATH_MARKERS):
+        return True
+    for env_name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        root = os.environ.get(env_name)
+        if root and _is_relative_to(
+            path.expanduser().resolve(strict=False),
+            Path(root).expanduser().resolve(strict=False),
+        ):
+            return True
+    return False
+
+
+def _is_link_like(path: Path) -> bool:
+    """Return true for symlinks and Windows junction/reparse-point objects."""
+    try:
+        metadata = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(metadata.st_mode):
+        return True
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attributes & reparse_flag)
+
+
+def _reject_symlink(path: Path, *, allow_missing_leaf: bool = False) -> None:
+    """Reject link-like components so checks and writes address one object."""
+    candidate = path.expanduser().absolute()
+    parts = candidate.parts
+    current = Path(parts[0])
+    for index, part in enumerate(parts[1:], start=1):
+        current = current / part
+        if not current.exists():
+            if allow_missing_leaf and index == len(parts) - 1:
+                return
+            continue
+        if _is_link_like(current):
+            raise ValueError("Links and reparse points are not accepted at this boundary")
+
+
+def _validate_client_id(client_id: str) -> str:
+    if not isinstance(client_id, str) or not _CLIENT_ID_PATTERN.fullmatch(client_id):
+        raise ValueError("Invalid client_id; expected K_ followed by 3-64 safe characters")
+    return client_id
+
+
+def _validate_regular_input(path: Path) -> Path:
+    _reject_symlink(path)
+    if not path.is_file():
+        raise ValueError("Input must be an existing regular file")
+    size = path.stat().st_size
+    if size > _MAX_INPUT_BYTES:
+        raise ValueError("Input exceeds the 100 MiB safety limit")
+    return path.resolve(strict=True)
+
+
+def _collect_replacements(profile: AnonymProfile) -> List[Tuple[str, str]]:
+    merged: Dict[str, str] = {}
+    for category in profile.mappings.values():
+        if isinstance(category, dict):
+            for old, new in category.items():
+                if isinstance(old, str) and isinstance(new, str) and old:
+                    merged[old] = new
+    return sorted(merged.items(), key=lambda item: len(item[0]), reverse=True)
+
+
+def _replace_mapped_text(text: str, replacements: List[Tuple[str, str]]) -> Tuple[str, int]:
+    return _apply_replacements(text, replacements)
+
+
+def _residual_originals(text: str, replacements: List[Tuple[str, str]]) -> List[str]:
+    residuals = []
+    for old, _ in replacements:
+        flags = re.IGNORECASE if EMAIL_PATTERN.fullmatch(old) else 0
+        pattern = re.compile(r'\b' + re.escape(old) + r'\b', flags)
+        if pattern.search(text):
+            residuals.append(old)
+    return residuals
+
+
+def _validate_archive(path: Path) -> List[zipfile.ZipInfo]:
+    with zipfile.ZipFile(path, "r") as archive:
+        infos = archive.infolist()
+        if len(infos) > _MAX_ARCHIVE_ENTRIES:
+            raise ValueError("Archive contains too many entries")
+        total = 0
+        for info in infos:
+            normalized = info.filename.replace("\\", "/")
+            if normalized.startswith("/") or ".." in Path(normalized).parts:
+                raise ValueError("Archive contains an unsafe member path")
+            total += info.file_size
+            if total > _MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                raise ValueError("Archive expands beyond the safety limit")
+            if info.compress_size and info.file_size / info.compress_size > _MAX_ARCHIVE_RATIO:
+                raise ValueError("Archive entry exceeds the compression-ratio limit")
+        return infos
+
+
+def _has_unverified_package_content(
+    path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None
+) -> bool:
+    """True wenn die OOXML-Datei unverifizierten Medien-/Makroinhalt enthaelt.
+
+    word/media|xl/media-Eintraege gelten als verifiziert, wenn ihr SHA-256
+    byte-identisch in trusted_media_hashes vorkommt (siehe
+    _load_trusted_template_media_hashes). Embeddings/ActiveX-Eintraege und
+    VBA-/OLE-Payloads bleiben davon unberuehrt und sperren immer.
+    """
+    infos = _validate_archive(path)
+    with zipfile.ZipFile(path, "r") as archive:
+        for info in infos:
+            name = info.filename.replace("\\", "/").lstrip("/")
+            if name.casefold().endswith(("vbaproject.bin", ".ole")):
+                return True
+            if name.startswith(_TRUSTED_MEDIA_PREFIXES):
+                if trusted_media_hashes and hashlib.sha256(
+                    archive.read(info)
+                ).hexdigest() in trusted_media_hashes:
+                    continue
+                return True
+            if name.startswith(_UNVERIFIED_PACKAGE_PREFIXES):
+                return True
+    return False
+
+
+def _load_trusted_template_media_hashes(
+    template_path: Optional[str],
+) -> Optional[FrozenSet[str]]:
+    """Berechnet SHA-256-Hashes aller word/media|xl/media-Eintraege eines
+    vertrauenswuerdigen Templates.
+
+    Gibt None zurueck, wenn kein Template konfiguriert ist (unveraendertes
+    Verhalten: jeder Medien-Eintrag in verarbeiteten Dateien sperrt weiterhin).
+    Ein konfiguriertes, aber ungueltiges/fehlendes Template wirft bewusst
+    (fail-closed statt eine vermeintlich aktive Freigabe still zu ignorieren).
+    """
+    if not template_path:
+        return None
+    path = _validate_regular_input(Path(template_path))
+    infos = _validate_archive(path)
+    hashes: set = set()
+    with zipfile.ZipFile(path, "r") as archive:
+        for info in infos:
+            name = info.filename.replace("\\", "/").lstrip("/")
+            if name.startswith(_TRUSTED_MEDIA_PREFIXES):
+                hashes.add(hashlib.sha256(archive.read(info)).hexdigest())
+    return frozenset(hashes)
+
+
+def _extract_xml_payload_text(data: bytes) -> str:
+    """Extract text and attribute values from one OOXML XML relationship part."""
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError as error:
+        raise ValueError("OOXML contains an invalid textual package part") from error
+
+    values: List[str] = []
+
+    def append_if_textual(value: str) -> None:
+        candidate = value.strip()
+        if candidate:
+            has_letters = any(character.isalpha() for character in candidate)
+            has_digits = any(character.isdigit() for character in candidate)
+            has_text = (
+                "@" in candidate
+                or (has_letters and not has_digits)
+                or (has_letters and any(character.isspace() for character in candidate))
+            )
+            formatted_phone = bool(PHONE_PATTERN.fullmatch(candidate)) and any(
+                separator in candidate for separator in ("+", "-", "/", " ")
+            )
+            if has_text or formatted_phone:
+                values.append(candidate)
+
+    for elem in root.iter():
+        if elem.text:
+            append_if_textual(elem.text)
+        if elem.tail:
+            append_if_textual(elem.tail)
+        for value in elem.attrib.values():
+            append_if_textual(value)
+    # A visible record separator prevents regexes from joining unrelated XML
+    # values across attribute/element boundaries via ``\s``.
+    return "\u241e".join(values)
+
+
+_BODY_PARTS = ("word/document.xml", "xl/sharedStrings.xml", "xl/worksheets/")
+_LAYOUT_PART = re.compile(r"Content_Types|/theme/|styles|stylesWithEffects|fontTable|[Ss]ettings|numbering")
+_TECHNICAL_VALUE = re.compile(r"(?:https?://schemas\.|http://purl\.org/|application/)[^\s\u241e]*")
+
+
+def _extract_ooxml_package_text(path: Path) -> str:
+    """Read every textual OOXML surface used by the later package sanitizer."""
+    infos = _validate_archive(path)
+    values: List[str] = []
+    with zipfile.ZipFile(path, "r") as archive:
+        for info in infos:
+            if _LAYOUT_PART.search(info.filename):
+                continue
+            if info.filename.casefold().endswith((".xml", ".rels")) and not info.filename.startswith(_BODY_PARTS):
+                extracted = _extract_xml_payload_text(archive.read(info))
+                extracted = _TECHNICAL_VALUE.sub("", extracted)
+                if extracted:
+                    values.append(extracted)
+    return "\u241e".join(values)
+
+
+def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tuple[bytes, int]:
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        decoded = data.decode("utf-8", errors="strict")
+        replaced, count = _replace_mapped_text(decoded, replacements)
+        return replaced.encode("utf-8"), count
+
+    count = 0
+    # Word commonly divides one visible name over several runs. Collapse only
+    # paragraph text nodes when a mapped value crosses those run boundaries.
+    for paragraph in [elem for elem in root.iter() if elem.tag.rsplit("}", 1)[-1] == "p"]:
+        text_nodes = [elem for elem in paragraph.iter() if elem.tag.rsplit("}", 1)[-1] == "t"]
+        if not text_nodes:
+            continue
+        joined = "".join(elem.text or "" for elem in text_nodes)
+        replaced, occurrences = _replace_mapped_text(joined, replacements)
+        if occurrences:
+            text_nodes[0].text = replaced
+            for node in text_nodes[1:]:
+                node.text = ""
+            count += occurrences
+
+    for elem in root.iter():
+        if elem.text:
+            elem.text, occurrences = _replace_mapped_text(elem.text, replacements)
+            count += occurrences
+        if elem.tail:
+            elem.tail, occurrences = _replace_mapped_text(elem.tail, replacements)
+            count += occurrences
+        for key, value in list(elem.attrib.items()):
+            replaced, occurrences = _replace_mapped_text(value, replacements)
+            if occurrences:
+                elem.attrib[key] = replaced
+                count += occurrences
+    return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True), count
+
+
+def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> int:
+    _validate_archive(path)
+    count = 0
+    fd, temp_name = tempfile.mkstemp(prefix="anonymizer_ooxml_", suffix=path.suffix)
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        with zipfile.ZipFile(path, "r") as source, zipfile.ZipFile(
+            temp_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True
+        ) as target:
+            for info in source.infolist():
+                data = source.read(info)
+                lower_name = info.filename.casefold()
+                if lower_name.endswith((".xml", ".rels")) and not info.filename.startswith(_BODY_PARTS):
+                    data, occurrences = _rewrite_xml_payload(data, replacements)
+                    count += occurrences
+                target.writestr(info, data)
+        shutil.copy2(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return count
+
+
+def _anonymize_relative_path(relative_path: Path, profile: AnonymProfile) -> Path:
+    replacements = _collect_replacements(profile)
+    safe_parts: List[str] = []
+    for part in relative_path.parts:
+        replaced, _ = _replace_mapped_text(part, replacements)
+        if replaced in ("", ".", "..") or Path(replaced).name != replaced:
+            raise ValueError("Anonymized path component is unsafe")
+        safe_parts.append(replaced)
+    return Path(*safe_parts)
+
+
+def _publish_tree_atomically(staging: Path, destination: Path) -> None:
+    """Copy into a same-volume sibling and expose the complete tree in one rename."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _reject_symlink(destination.parent)
+    _reject_symlink(destination, allow_missing_leaf=True)
+
+    publish_root = Path(
+        tempfile.mkdtemp(prefix=".anonymizer-publish-", dir=destination.parent)
+    )
+    candidate = publish_root / "tree"
+    try:
+        shutil.copytree(staging, candidate)
+        if destination.exists():
+            if not destination.is_dir() or any(destination.iterdir()):
+                raise ValueError("Destination must remain absent or empty until publication")
+            destination.rmdir()
+        os.replace(candidate, destination)
+    finally:
+        shutil.rmtree(publish_root, ignore_errors=True)
+
+
 def get_key_path(client_id: str) -> Path:
     """
-    Gibt den sicheren Pfad fuer eine Schluessel-Datei zurueck.
+    Gibt den sicheren Pfad für eine Schlüssel-Datei zurück.
 
     Args:
         client_id: Klienten-ID (z.B. 'K_0042')
@@ -1908,7 +2307,12 @@ def get_key_path(client_id: str) -> Path:
     Returns:
         Path zur .schluessel.enc Datei im lokalen Speicher
     """
-    return get_local_keys_dir() / f"{client_id}.schluessel.enc"
+    safe_client_id = _validate_client_id(client_id)
+    keys_dir = get_local_keys_dir()
+    result = keys_dir / f"{safe_client_id}.schluessel.enc"
+    if result.parent.resolve(strict=True) != keys_dir.resolve(strict=True):
+        raise ValueError("Key path escaped the local key directory")
+    return result
 
 
 def _clear_hidden_attribute(filepath: Path):
@@ -1954,15 +2358,17 @@ def _derive_key(password: str, salt: bytes) -> bytes:
 
 def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) -> Path:
     """
-    Speichert das AnonymProfile AES-256 verschluesselt.
+    Speichert das AnonymProfile authentifiziert mit Fernet verschlüsselt.
 
     Args:
         profile: Das Anonymisierungsprofil mit allen Mappings
-        output_path: Pfad fuer die verschluesselte Datei (.schluessel.enc)
-        password: Passwort fuer die Verschluesselung
+        output_path: Pfad für die verschlüsselte Datei (.schluessel.enc)
+        password: Passwort für die Verschlüsselung
     """
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
+    if not isinstance(password, str) or len(password) < 12:
+        raise ValueError("Password must contain at least 12 characters")
 
     # Profil als JSON serialisieren
     data = {
@@ -1972,25 +2378,43 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
         "fake_geburtsdatum": profile.fake_geburtsdatum,
         "mappings": profile.mappings,
         "created": profile.created or datetime.now().isoformat(),
-        # Task #801: Amtspersonen-Whitelist mitspeichern, damit Decrypt +
-        # spaetere Anonymisierungen mit demselben Schluessel sie kennen.
         "whitelist": profile.whitelist or []
     }
     plaintext = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
 
-    # Verschluesseln
+    # Verschlüsseln
     salt = os.urandom(16)
     key = _derive_key(password, salt)
     fernet = Fernet(key)
     encrypted = fernet.encrypt(plaintext)
 
-    # Speichern: Salt (16 Bytes fest) + verschluesselte Daten
-    path = Path(output_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # Speichern: Salt (16 Bytes fest) + verschlüsselte Daten
+    path = Path(output_path).expanduser()
+    if _is_cloud_path(path):
+        raise ValueError("Encrypted key files must not be written to cloud-synced paths")
+    _reject_symlink(path, allow_missing_leaf=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _reject_symlink(path.parent)
     _clear_hidden_attribute(path)  # Falls Datei existiert und Hidden ist
-    with open(path, "wb") as f:
-        f.write(salt)  # genau 16 Bytes
-        f.write(encrypted)
+
+    temp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(temp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(salt)  # genau 16 Bytes
+            stream.write(encrypted)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    finally:
+        temp_path.unlink(missing_ok=True)
 
     # Hidden-Attribut setzen (Schutz vor versehentlichem Zugriff)
     _set_hidden_attribute(path)
@@ -2000,30 +2424,45 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
 
 def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
     """
-    Laedt und entschluesselt ein AnonymProfile.
+    Lädt und entschlüsselt ein AnonymProfile.
 
     Args:
         key_path: Pfad zur .schluessel.enc Datei
-        password: Passwort fuer die Entschluesselung
+        password: Passwort für die Entschlüsselung
     """
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
 
-    path = Path(key_path)
+    path = Path(key_path).expanduser()
+    if _is_cloud_path(path):
+        raise ValueError("Encrypted key files must not be read from cloud-synced paths")
+    path = _validate_regular_input(path)
+    if path.stat().st_size > _MAX_KEY_FILE_BYTES:
+        raise ValueError("Key file exceeds the 10 MiB safety limit")
     with open(path, "rb") as f:
-        content = f.read()
+        content = f.read(_MAX_KEY_FILE_BYTES + 1)
+    if not 32 <= len(content) <= _MAX_KEY_FILE_BYTES:
+        raise ValueError("Invalid encrypted key file length")
 
-    # Salt (erste 16 Bytes) und verschluesselte Daten trennen
+    # Salt (erste 16 Bytes) und verschlüsselte Daten trennen
     salt = content[:16]
     encrypted = content[16:]
 
-    # Entschluesseln
+    # Entschlüsseln
     key = _derive_key(password, salt)
     fernet = Fernet(key)
     plaintext = fernet.decrypt(encrypted)
 
     # JSON parsen
     data = json.loads(plaintext.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid encrypted profile payload")
+    for required in ("client_id", "tarnname", "fake_geburtsdatum", "mappings"):
+        if required not in data:
+            raise ValueError("Invalid encrypted profile payload")
+    _validate_client_id(data["client_id"])
+    if not isinstance(data["mappings"], dict):
+        raise ValueError("Invalid encrypted profile mappings")
 
     return AnonymProfile(
         client_id=data["client_id"],
@@ -2043,6 +2482,8 @@ def _extract_legacy_doc_text(filepath: str) -> str:
     document_pipeline.py::_extract_doc(), damit Sensible-Daten-Scan und
     LLM-Prompt-Buendelung denselben Dokumenteninhalt sehen.
     """
+    if _validate_regular_input(Path(filepath)).stat().st_size > 25 * 1024 * 1024:
+        raise ValueError('Legacy DOC exceeds the 25 MiB conversion limit')
     import subprocess
     import shutil
 
@@ -2630,20 +3071,38 @@ class DocumentAnonymizer:
         3. Schluessel wird AES-verschluesselt gespeichert
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        require_ner: bool = True,
+        allow_unverified_media: bool = False,
+        trusted_template_path: Optional[str] = None,
+    ):
         self._progress = ProgressInfo()
         self._used_names: set = set()
+        self.require_ner = require_ner
+        self.allow_unverified_media = allow_unverified_media
+        # ENV-Fallback nur wenn kein expliziter Parameter uebergeben wurde.
+        resolved_template = trusted_template_path or os.environ.get(
+            "ANONYMIZER_TRUSTED_TEMPLATE"
+        )
+        self.trusted_media_hashes = _load_trusted_template_media_hashes(resolved_template)
         self.global_whitelist = self._load_global_whitelist()
 
     def _load_global_whitelist(self) -> dict:
-        """Laedt die globale Whitelist aus data/anonymizer_whitelist.json."""
-        whitelist_file = Path(__file__).parent.parent.parent.parent / "data" / "anonymizer_whitelist.json"
+        """
+        Lädt die optionale globale Whitelist.
+
+        Sucht unter ANONYMIZER_HOME (ENV) → ~/.anonymizer/anonymizer_whitelist.json.
+        """
+        anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
+        whitelist_file = anon_home / "anonymizer_whitelist.json"
         if whitelist_file.exists():
             try:
                 return json.loads(whitelist_file.read_text(encoding="utf-8"))
-            except Exception as e:
-                print(f"[WARN] Anonymizer Whitelist konnte nicht geladen werden: {e}")
-        return {"titles": [], "names": [], "organizations": [], "office_titles": []}
+            except Exception:
+                print("[WARN] Anonymizer Whitelist konnte nicht geladen werden")
+        return {"titles": [], "names": [], "organizations": []}
 
     @property
     def progress(self) -> ProgressInfo:
@@ -2680,6 +3139,10 @@ class DocumentAnonymizer:
             "domains": [],
             "ocr_emails": [],
         }
+        if self.require_ner and not (SPACY_AVAILABLE and any(_get_spacy_model(m) is not None for m in NER_MODELS)):
+            raise RuntimeError(
+                "Person-name scanning requires spaCy and a configured NER model; "
+                "set require_ner=False only for an explicitly reviewed reduced-coverage workflow")
         allowed = [*self.global_whitelist.get("names", []),
                    *self.global_whitelist.get("organizations", []), *(whitelist or [])]
 
@@ -2731,7 +3194,7 @@ class DocumentAnonymizer:
         # fuer unbekannte Drittpersonen; faengt auch Namen und Schreibvarianten,
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
-        for raw_name in detect_person_names_ner(text, whitelist=allowed):
+        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
@@ -3072,6 +3535,9 @@ class DocumentAnonymizer:
         suffix = path.suffix.lower()
         if not path.is_file():
             raise FileNotFoundError(f"Eingabedatei fehlt: {path.name}")
+        _validate_regular_input(path)
+        if suffix in (".docx", ".xlsx") and zipfile.is_zipfile(path):
+            _validate_archive(path)
         text = ""
 
         try:
@@ -3079,6 +3545,7 @@ class DocumentAnonymizer:
                 if not DOCX_AVAILABLE:
                     raise RuntimeError("python-docx ist nicht verfügbar")
                 text = _docx_text(Document(str(path)))
+                text += "\n\u241e" + _extract_ooxml_package_text(path)
 
             elif suffix == ".doc":
                 # Altes Word-Binaerformat -- python-docx kann das NICHT lesen.
@@ -3130,6 +3597,8 @@ class DocumentAnonymizer:
                                 extracted_lines.append(f"{label.rstrip(' :#=')} : {value}")
                 text = "\n".join(extracted_lines)
                 wb.close()
+                if suffix == ".xlsx":
+                    text += "\n\u241e" + _extract_ooxml_package_text(path)
 
             elif suffix == ".eml":
                 # RFC-822-E-Mail (Stdlib email-Modul, immer verfuegbar)
@@ -3272,17 +3741,54 @@ class DocumentAnonymizer:
         self, filepath: str, profile: AnonymProfile
     ) -> Tuple[bool, int, Optional[Path]]:
         """
-        Wie anonymize_file, liefert zusaetzlich den VERBINDLICHEN Ausgabepfad.
+        Wie anonymize_file, liefert zusätzlich den verbindlichen Ausgabepfad.
 
-        Konvertierende Formate (.doc, .msg -> gleichnamige .txt) entfernen die
-        Eingabedatei. Nachfolgende Schritte (z.B. Dateinamen-Anonymisierung)
-        muessen mit diesem Rueckgabepfad weiterarbeiten, nie mit dem
-        Ursprungspfad. None = es existiert keine Ausgabedatei (fail-closed
-        entfernt).
+        .doc, .msg und .pdf werden zu <name>.txt bzw. <name>.pdf.txt. Bearbeitet wird eine Kopie; erst ein
+        vollständig geprüftes Ergebnis ersetzt die Eingabe. Bei einem Fehlschlag bleibt sie unverändert.
 
         Returns:
             (success, replacement_count, output_path)
         """
+        source = Path(filepath)
+        if source.suffix.lower() not in SUPPORTED_SUFFIXES:
+            return False, 0, None
+        if _residual_originals(source.name, _collect_replacements(profile)):
+            # Ein identifizierender Dateiname wird nicht als Erfolg ausgegeben (anonymize_folder benennt um).
+            return False, 0, None
+        try:
+            source = _validate_regular_input(source)
+        except (OSError, ValueError):
+            return False, 0, None
+        return self._on_copy(source, profile, self._anonymize_work_copy)
+
+    @staticmethod
+    def _on_copy(source: Path, profile: AnonymProfile, process) -> Tuple[bool, int, Optional[Path]]:
+        with tempfile.TemporaryDirectory(prefix="anonymizer_work_") as temp_dir:
+            work = Path(temp_dir).resolve() / source.name
+            shutil.copyfile(source, work)
+            success, count, output = process(str(work), profile)
+            if not success or output is None or not Path(output).is_file():
+                return False, 0, None
+            final = source if Path(output) == work else source.with_name(Path(output).name)
+            _reject_symlink(final, allow_missing_leaf=True)
+            if final != source and final.exists():
+                raise FileExistsError(f"Konvertierungsziel existiert bereits: {final.name}")
+            fd, name = tempfile.mkstemp(prefix=".anonymizer-", suffix=".tmp", dir=final.parent)
+            os.close(fd)
+            staged = Path(name)
+            try:
+                shutil.copyfile(output, staged)
+                os.replace(staged, final)
+            finally:
+                staged.unlink(missing_ok=True)
+            if final != source:
+                source.unlink(missing_ok=True)
+        return True, count, final
+
+    def _anonymize_work_copy(
+        self, filepath: str, profile: AnonymProfile
+    ) -> Tuple[bool, int, Optional[Path]]:
+        """Eine Arbeitskopie scannen und an Ort und Stelle pseudonymisieren."""
         try:
             text = self.extract_text_from_file_strict(filepath)
         except Exception:
@@ -3346,9 +3852,25 @@ class DocumentAnonymizer:
         return True, count, output_path
 
     def _apply_profile_in_place(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:
+        extra = 0
+        if path.suffix.lower() in (".docx", ".xlsx"):
+            # Kommentare, Eigenschaften, Diagramme: vorher zählen, der Lauf über den Fließtext zählt sie nicht.
+            extra = _replace_mapped_text(_extract_ooxml_package_text(path), self._sorted_replacements(profile))[1]
+            # Vor dem Fließtext, weil dessen Schlusskontrolle das ganze Paket liest.
+            _sanitize_ooxml_package(path, self._sorted_replacements(profile))
+        success, count = self._apply_to_body(path, profile)
+        return success, count + extra
+
+    def _apply_to_body(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:
         """Formate, die am selben Pfad bleiben (oder fail-closed entfernt werden)."""
         suffix = path.suffix.lower()
 
+        if suffix in (".docx", ".xlsx") and not self.allow_unverified_media:
+            try:
+                if _has_unverified_package_content(path, self.trusted_media_hashes):
+                    return False, 0
+            except (ValueError, zipfile.BadZipFile):
+                return False, 0
         if suffix == ".docx":
             return self._anonymize_docx(path, profile)
         elif suffix == ".txt" or suffix == ".md":
@@ -3370,31 +3892,59 @@ class DocumentAnonymizer:
         """
         Anonymisiert alle Dokumente in einem Ordner.
 
+        Das Ziel erscheint nur vollständig: Scheitert eine Datei, wird nichts veröffentlicht.
+
         Args:
             folder: Quellordner
-            profile: Anonymisierungsprofil
-            password: Passwort fuer den Schluessel
-            output_folder: Zielordner (default: klienten/<client_id>/)
+            profile: Anonymisierungsprofil (wird um die Funde aller Dateien ergänzt)
+            password: Passwort für den Schlüssel (mindestens 12 Zeichen)
+            output_folder: Zielordner (default: ANONYMIZER_HOME/klienten/<client_id>)
         """
+        if not isinstance(password, str) or len(password) < 12:
+            raise ValueError("Password must contain at least 12 characters")
         result = AnonymResult()
         src = Path(folder)
-
         if output_folder:
             dest = Path(output_folder)
         else:
             anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
-            dest = anon_home / "klienten" / profile.client_id
+            dest = anon_home / "klienten" / _validate_client_id(profile.client_id)
 
-        # Gleiche/verschachtelte Wurzeln VOR jeder Schreibaktion ablehnen (mkdir, Profil, Schluessel)
-        ensure_disjoint_roots(src, dest)
+        _reject_symlink(src)
+        if not src.is_dir():
+            raise ValueError("Source folder must be an existing directory")
+        source_root = src.resolve(strict=True)
+        destination = dest.expanduser().resolve(strict=False)
+        if _residual_originals(str(destination), _collect_replacements(profile)):
+            raise ValueError("Destination path contains a mapped identity")
+        if destination == source_root or _is_relative_to(destination, source_root):
+            raise ValueError("Destination must be outside the source tree")
+        ensure_disjoint_roots(source_root, destination)
+        _reject_symlink(dest, allow_missing_leaf=True)
+        if dest.exists() and any(dest.iterdir()):
+            raise ValueError("Destination must be absent or empty")
 
-        files = sorted(
-            (f for f in src.rglob("*") if f.is_file() and not f.name.startswith(".")),
-            key=lambda path: str(path.relative_to(src)).casefold(),
-        )
-        supported = {".docx", ".doc", ".txt", ".md", ".pdf", ".xlsx", ".xls", ".eml", ".msg"}
-        scan_files = [path for path in files if path.suffix.lower() in supported]
+        files: List[Path] = []
+        for root, directories, names in os.walk(source_root, followlinks=False):
+            root_path = Path(root)
+            for directory in list(directories):
+                if _is_link_like(root_path / directory):
+                    result.errors.append("link-like directory")
+                    directories.remove(directory)
+            for name in names:
+                if name.startswith("."):
+                    continue
+                if _is_link_like(root_path / name):
+                    result.errors.append("link-like file")
+                else:
+                    files.append(root_path / name)
+        files.sort(key=lambda path: str(path.relative_to(source_root)).casefold())
+
+        # Erst alle Eingaben gemeinsam scannen und das Profil anreichern: unabhängig von der Reihenfolge.
+        scan_files = [path for path in files if path.suffix.lower() in SUPPORTED_SUFFIXES]
         if scan_files:
+            if self.require_ner:
+                self.scan_text_for_sensitive_data("")  # fehlendes Namensmodell: mit Begründung abbrechen
             try:
                 scanned = self.scan_files_for_sensitive_data(
                     scan_files,
@@ -3409,79 +3959,66 @@ class DocumentAnonymizer:
                     self._scan_identity_terms(scanned, profile.whitelist)
                 ))
             except Exception:
-                raise RuntimeError("Vorab-Scan fehlgeschlagen; es wurde keine Ausgabe geschrieben.") from None
-
-        dest.mkdir(parents=True, exist_ok=True)
-        (dest / "output").mkdir(exist_ok=True)
+                # Die Meldung enthält bewusst keine Aktenwerte.
+                result.errors.append("Vorab-Scan fehlgeschlagen; es wurde keine Ausgabe geschrieben.")
+                self._progress.status = "error"
+                return result
 
         self._progress = ProgressInfo(total_files=len(files), status="anonymizing")
-
-        # Dateien verarbeiten
-        claimed: Dict[str, str] = {}
-        for filepath in files:
-            self._progress.current_file = filepath.name
-            self._progress.processed_files += 1
-            result.processed_files += 1
-
-            produced: List[Optional[Path]] = []   # nur was DIESER Aufruf angelegt hat
-            try:
-                # Relative Struktur beibehalten
-                rel = filepath.relative_to(src)
-                dest_file = dest / rel
-                dest_file.parent.mkdir(parents=True, exist_ok=True)
-
-                # Endgueltigen Ausgabenamen VOR dem Kopieren reservieren (auch das
-                # .doc/.msg -> .txt-Ziel); Kollision oder vorhandene Datei = laut, nichts kopiert
-                claim_output_name(claimed, dest_file, filepath, check_disk=True)
-
-                # Datei kopieren und anonymisieren
-                copy_exclusive(filepath, dest_file)
-                produced.append(dest_file)  # Erst die erfolgreiche Exklusivkopie beweist Eigentum.
-
-                success, count, output_file = self.anonymize_file_with_output(str(dest_file), profile)
-                produced.append(output_file)
-                if not success or output_file is None:
-                    # Nicht anonymisiert: keine Rohkopie im Ziel zuruecklassen
-                    discard_own_artifacts(dest, *produced)
+        with tempfile.TemporaryDirectory(prefix="anonymizer_folder_") as staging_dir:
+            staging = Path(staging_dir).resolve() / "publish"
+            staging.mkdir()
+            claimed: Dict[str, str] = {}
+            for index, filepath in enumerate(files, start=1):
+                self._progress.current_file = f"file-{index}"
+                self._progress.processed_files += 1
+                result.processed_files += 1
+                suffix = filepath.suffix.lower()
+                if suffix not in SUPPORTED_SUFFIXES:
                     result.skipped_files += 1
-                    reason = self.unreadable_reason(filepath) if filepath.suffix.lower() in supported else ""
-                    if reason:
-                        result.errors.append(f"{filepath.name}: {reason}")
+                    result.errors.append(f"file-{index}: unsupported format")
                     continue
-
-                # Dateinamen anonymisieren (falls Name enthalten) -- am
-                # verbindlichen Ausgabepfad, nicht am (ggf. konvertierten) Original
-                self._anonymize_filename(output_file, profile)
-                result.anonymized_files += 1
-                result.replacements_total += count
-
-            except ArtifactCleanupError:
                 try:
-                    discard_own_artifacts(dest, *produced)   # Rest best-effort, Fehler bleibt der erste
+                    rel = _anonymize_relative_path(filepath.relative_to(source_root), profile)
+                    staged = staging / rel
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    claim_output_name(claimed, staged, filepath, check_disk=True)
+                    raw = Path(staging_dir).resolve() / f"raw-{index}{suffix}"
+                    shutil.copyfile(filepath, raw)
+                    success, count, output = self.anonymize_file_with_output(str(raw), profile)
+                    if not success or output is None:
+                        raise ValueError(self.unreadable_reason(filepath) or "no verified output")
+                    shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
+                    result.anonymized_files += 1
+                    result.replacements_total += count
                 except ArtifactCleanupError:
-                    pass
-                raise   # Sicherheitsfehler: nie in errors[] verwandeln, Lauf bricht ab
-            except Exception as e:
-                discard_own_artifacts(dest, *produced)   # wirft ArtifactCleanupError, wenn etwas bleibt
-                result.errors.append(f"{filepath.name}: {e}")
+                    raise
+                except Exception:
+                    result.skipped_files += 1
+                    reason = self.unreadable_reason(filepath)
+                    result.errors.append(f"file-{index}: {reason or 'anonymization failed'}")
 
-        # Schluessel im lokalen Speicher speichern (NICHT in OneDrive)
-        key_path = get_key_path(profile.client_id)
-        encrypt_key_file(profile, str(key_path), password)
+            if result.errors:
+                result.anonymized_files = 0
+                result.replacements_total = 0
+                result.errors.append("No output was published because validation failed")
+                self._progress.status = "error"
+                return result
 
-        # Profil-Info (ohne sensible Daten) speichern
-        profil_info = {
-            "client_id": profile.client_id,
-            "tarnname": profile.tarnname,
-            "fake_geburtsdatum": profile.fake_geburtsdatum,
-            "created": profile.created,
-            "files_anonymized": result.anonymized_files,
-            "key_location": str(key_path),
-            "key_info": "Schluessel liegt LOKAL (nicht in OneDrive)"
-        }
-        profil_path = dest / ".profil.json"
-        profil_path.write_text(json.dumps(profil_info, indent=2, ensure_ascii=False), encoding="utf-8")
+            encrypt_key_file(profile, str(get_key_path(profile.client_id)), password)
+            profil_info = {
+                "client_id": profile.client_id,
+                "tarnname": profile.tarnname,
+                "fake_geburtsdatum": profile.fake_geburtsdatum,
+                "created": profile.created,
+                "files_anonymized": result.anonymized_files,
+                "key_info": "Encrypted key is stored in the configured local key directory",
+            }
+            (staging / ".profil.json").write_text(
+                json.dumps(profil_info, indent=2, ensure_ascii=False), encoding="utf-8")
+            _publish_tree_atomically(staging, dest)
 
+        self._progress.current_file = ""
         self._progress.status = "done"
         return result
 
@@ -4021,7 +4558,8 @@ class DocumentDeanonymizer:
     def deanonymize_file(
         self,
         filepath: str,
-        profile: AnonymProfile
+        profile: AnonymProfile,
+        trusted_template_path: Optional[str] = None,
     ) -> Tuple[bool, int]:
         """
         De-anonymisiert eine einzelne Datei (umgekehrte Mappings).
@@ -4040,8 +4578,14 @@ class DocumentDeanonymizer:
                 reverse_profile.mappings[category] = {v: k for k, v in reversed(list(mapping.items()))}
 
         # Anonymizer mit umgekehrten Mappings nutzen
-        anon = DocumentAnonymizer()
-        return anon._apply_profile_to_file(filepath, reverse_profile)
+        anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
+        try:
+            source = _validate_regular_input(Path(filepath))
+        except (OSError, ValueError):
+            return False, 0
+        success, count, _output = anon._on_copy(source, reverse_profile, lambda work, p: (
+            anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)))
+        return success, count
 
     def deanonymize_folder(
         self,
@@ -4049,7 +4593,8 @@ class DocumentDeanonymizer:
         schluessel_path: str,
         password: str,
         output_folder: str,
-        client_id: str = None
+        client_id: str = None,
+        trusted_template_path: Optional[str] = None,
     ) -> AnonymResult:
         """
         De-anonymisiert alle Dokumente in einem Ordner.
@@ -4057,11 +4602,12 @@ class DocumentDeanonymizer:
         Args:
             folder: Anonymisierter Ordner (z.B. klienten/K_0042/)
             schluessel_path: Pfad zur .schluessel.enc Datei (oder None wenn client_id gegeben)
-            password: Passwort fuer den Schluessel
+            password: Passwort für den Schlüssel
             output_folder: Zielordner (z.B. _ready_for_export/Max_Mustermann/)
-            client_id: Klienten-ID — wenn angegeben, wird der lokale Schluessel genutzt
+            trusted_template_path: siehe DocumentAnonymizer/deanonymize_file
+            client_id: Klienten-ID — wenn angegeben, wird der lokale Schlüssel genutzt
         """
-        # Schluessel laden
+        # Schlüssel laden
         if client_id and not schluessel_path:
             schluessel_path = str(get_key_path(client_id))
         profile = decrypt_key_file(schluessel_path, password)
@@ -4069,42 +4615,81 @@ class DocumentDeanonymizer:
         result = AnonymResult()
         src = Path(folder)
         dest = Path(output_folder)
-        dest.mkdir(parents=True, exist_ok=True)
-
-        import shutil
+        _reject_symlink(src)
+        if not src.is_dir():
+            raise ValueError("Source folder must be an existing directory")
+        source_root = src.resolve(strict=True)
+        destination = dest.expanduser().resolve(strict=False)
+        if _is_cloud_path(destination):
+            raise ValueError("Restored plaintext must not be written to a cloud-synced path")
+        if destination == source_root or _is_relative_to(destination, source_root):
+            raise ValueError("Destination must be outside the source tree")
+        _reject_symlink(dest, allow_missing_leaf=True)
+        if dest.exists() and any(dest.iterdir()):
+            raise ValueError("Destination must be absent or empty")
 
         # Dateien kopieren und de-anonymisieren
-        # .eml wurde strukturerhaltend anonymisiert -> Rueckweg ueber denselben
-        # Codepfad; .msg wurde als .txt exportiert (kein .msg im anonymisierten
-        # Ordner, daher hier keine .msg-Abdeckung noetig)
         deanon_suffixes = {".docx", ".txt", ".md", ".eml"}
         copy_only_suffixes = {".pdf"}
         all_suffixes = deanon_suffixes | copy_only_suffixes
 
-        files = [f for f in src.rglob("*")
-                 if f.is_file()
-                 and not f.name.startswith(".")
-                 and f.suffix.lower() in all_suffixes]
-
-        for filepath in files:
-            try:
-                rel = filepath.relative_to(src)
-                dest_file = dest / rel
-                dest_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(filepath, dest_file)
-                result.processed_files += 1
-
-                # PDFs sind geschwärzt — keine De-Anonymisierung moeglich
-                if filepath.suffix.lower() in copy_only_suffixes:
+        files: List[Path] = []
+        for root, directories, names in os.walk(source_root, followlinks=False):
+            root_path = Path(root)
+            for directory in list(directories):
+                if _is_link_like(root_path / directory):
+                    result.errors.append("link-like directory")
+                    directories.remove(directory)
+            for name in names:
+                candidate = root_path / name
+                if name.startswith("."):
                     continue
+                if _is_link_like(candidate):
+                    result.errors.append("link-like file")
+                elif candidate.suffix.lower() in all_suffixes:
+                    files.append(candidate)
 
-                success, count = self.deanonymize_file(str(dest_file), profile)
-                if success:
+        reverse_profile = AnonymProfile(
+            client_id=profile.client_id,
+            tarnname="",
+            fake_geburtsdatum="",
+            mappings={category: dict(reverse_pairs(mapping))
+                      for category, mapping in profile.mappings.items()},
+        )
+
+        with tempfile.TemporaryDirectory(prefix="deanonymizer_folder_") as staging_dir:
+            staging = Path(staging_dir) / "publish"
+            staging.mkdir()
+            seen: set[Path] = set()
+            for index, filepath in enumerate(files, start=1):
+                result.processed_files += 1
+                try:
+                    rel = _anonymize_relative_path(filepath.relative_to(source_root), reverse_profile)
+                    if rel in seen:
+                        raise ValueError("restored path collision")
+                    seen.add(rel)
+                    staged_file = staging / rel
+                    staged_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(filepath, staged_file)
+
+                    if filepath.suffix.lower() in copy_only_suffixes:
+                        continue
+                    success, count = self.deanonymize_file(
+                        str(staged_file), profile, trusted_template_path=trusted_template_path
+                    )
+                    if not success:
+                        raise ValueError("de-anonymization failed")
                     result.anonymized_files += 1
                     result.replacements_total += count
+                except Exception:
+                    result.errors.append(f"file-{index}: de-anonymization failed")
 
-            except Exception as e:
-                result.errors.append(f"{filepath.name}: {e}")
+            if result.errors:
+                result.anonymized_files = 0
+                result.replacements_total = 0
+                result.errors.append("No restored output was published because validation failed")
+                return result
+            _publish_tree_atomically(staging, dest)
 
         return result
 
@@ -4113,62 +4698,125 @@ class DocumentDeanonymizer:
 # CLI Interface
 # ═══════════════════════════════════════════════════════════════
 
-def main():
-    """CLI Einstiegspunkt."""
-    import sys
+def main(argv: Optional[List[str]] = None) -> int:
+    """Sicherer CLI-Einstiegspunkt ohne Geheimnisse in Prozessargumenten."""
+    import argparse
+    import getpass
 
-    if len(sys.argv) < 2:
-        print("Document Anonymizer Service v1.0.0")
-        print()
-        print("Usage:")
-        print("  python anonymizer_service.py create-profile <name> <geburtsdatum>")
-        print("  python anonymizer_service.py anonymize <ordner> <passwort>")
-        print("  python anonymizer_service.py deanonymize <ordner> <schluessel> <passwort> <output>")
-        print("  python anonymizer_service.py test")
-        return
+    try:
+        from . import __version__ as cli_version
+    except ImportError:
+        cli_version = "0.3.1"
 
-    cmd = sys.argv[1]
+    parser = argparse.ArgumentParser(
+        prog="anonymizer",
+        description=f"Anonymizer-Modul v{cli_version}",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {cli_version}",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("self-test", aliases=["test"], help="lokalen Selbsttest ausführen")
 
-    if cmd == "test":
+    anonymize_parser = subparsers.add_parser("anonymize", help="Ordner anonymisieren")
+    anonymize_parser.add_argument("source")
+    anonymize_parser.add_argument("output")
+    anonymize_parser.add_argument(
+        "--allow-reduced-ner", action="store_true",
+        help="bewusst ohne vollständige NER-Abdeckung arbeiten",
+    )
+    anonymize_parser.add_argument(
+        "--trusted-template", dest="trusted_template", default=None,
+        help=(
+            "Pfad zu einer vertrauenswürdigen DOCX/XLSX-Vorlage; deren "
+            "word/media|xl/media-Einträge dürfen byte-identisch übernommen "
+            "werden (sonst ANONYMIZER_TRUSTED_TEMPLATE-Env)"
+        ),
+    )
+
+    deanonymize_parser = subparsers.add_parser("deanonymize", help="Ordner lokal wiederherstellen")
+    deanonymize_parser.add_argument("source")
+    deanonymize_parser.add_argument("key")
+    deanonymize_parser.add_argument("output")
+    deanonymize_parser.add_argument(
+        "--trusted-template", dest="trusted_template", default=None,
+        help="siehe anonymize --trusted-template",
+    )
+
+    args = parser.parse_args(argv)
+
+    if args.command in ("self-test", "test"):
         print("[TEST] Erstelle Testprofil...")
-        anon = DocumentAnonymizer()
+        anon = DocumentAnonymizer(require_ner=False)
         profile = anon.create_profile(
             real_name="Max Mustermann",
             geburtsdatum="15.03.2016",
             weitere_namen=["Dr. Meyer", "Frau Schmidt"],
-            weitere_daten={"adresse": "Musterstr. 5, 12345 Musterstadt", "telefon": "030 23125005"}
+            weitere_daten={"adresse": "Musterstr. 5, 00000 Musterstadt", "telefon": "030 23125005"}
         )
         print(f"  Client-ID: {profile.client_id}")
-        print(f"  Tarnname: {profile.tarnname}")
+        print(f"  Tarnname : {profile.tarnname}")
         print(f"  Fake-Geb.: {profile.fake_geburtsdatum}")
-        print(f"  Mappings:")
+        print("  Mappings:")
         for cat, mapping in profile.mappings.items():
             print(f"    {cat}:")
             for k, v in mapping.items():
                 print(f"      {k} -> {v}")
 
-        # Verschluesselungstest
+        # Verschlüsselungstest
         if CRYPTO_AVAILABLE:
-            test_path = Path("__test_schluessel.enc")
-            encrypt_key_file(profile, str(test_path), "testpasswort123")
-            print(f"\n  Schluessel gespeichert: {test_path}")
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                test_path = Path(td) / "__test_schluessel.enc"
+                encrypt_key_file(profile, str(test_path), "testpasswort123")
+                print(f"\n  Schlüssel gespeichert: {test_path}")
 
-            loaded = decrypt_key_file(str(test_path), "testpasswort123")
-            print(f"  Entschluesselt: {loaded.tarnname} (ID: {loaded.client_id})")
-            assert loaded.tarnname == profile.tarnname
-            assert loaded.mappings == profile.mappings
-            print("  [OK] Verschluesselungstest bestanden")
-
-            test_path.unlink()
+                loaded = decrypt_key_file(str(test_path), "testpasswort123")
+                print(f"  Entschlüsselt: {loaded.tarnname} (ID: {loaded.client_id})")
+                assert loaded.tarnname == profile.tarnname
+                assert loaded.mappings == profile.mappings
+                print("  [OK] Verschlüsselungstest bestanden")
         else:
-            print("\n  [WARN] cryptography nicht installiert, Verschluesselungstest uebersprungen")
+            print("\n  [WARN] cryptography nicht installiert, Verschlüsselungstest übersprungen")
 
         print("\n[OK] Test abgeschlossen")
+        return 0
 
-    else:
-        print(f"Unbekannter Befehl: {cmd}")
-        print("Nutze 'test' fuer einen Selbsttest")
+    if args.command == "anonymize":
+        real_name = getpass.getpass("Echter Name (verborgene Eingabe): ")
+        birth_date = getpass.getpass("Geburtsdatum TT.MM.JJJJ (verborgene Eingabe): ")
+        password = getpass.getpass("Schlüsselpasswort (mindestens 12 Zeichen): ")
+        anonymizer = DocumentAnonymizer(
+            require_ner=not args.allow_reduced_ner,
+            trusted_template_path=args.trusted_template,
+        )
+        scanned = anonymizer.scan_folder_for_sensitive_data(args.source)
+        profile = anonymizer.create_profile(real_name, birth_date, scanned_data=scanned)
+        result = anonymizer.anonymize_folder(
+            args.source, profile, password, output_folder=args.output
+        )
+        print(
+            f"Verarbeitet: {result.processed_files}; "
+            f"veröffentlicht: {result.anonymized_files}; Fehler: {len(result.errors)}"
+        )
+        return 0 if not result.errors else 1
+
+    if args.command == "deanonymize":
+        password = getpass.getpass("Schlüsselpasswort: ")
+        result = DocumentDeanonymizer().deanonymize_folder(
+            args.source, args.key, password, args.output,
+            trusted_template_path=args.trusted_template,
+        )
+        print(
+            f"Verarbeitet: {result.processed_files}; "
+            f"wiederhergestellt: {result.anonymized_files}; Fehler: {len(result.errors)}"
+        )
+        return 0 if not result.errors else 1
+
+    return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

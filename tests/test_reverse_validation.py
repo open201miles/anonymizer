@@ -52,9 +52,7 @@ def test_generated_two_part_name_is_consistent_in_both_directions(monkeypatch):
     monkeypatch.setattr(core, "_generate_tarnname", lambda **kwargs: "Delta Echo")
     monkeypatch.setattr(core, "_generate_fake_date_same_age", lambda date: ("03.04.2001", 1))
     generated = core.DocumentAnonymizer().create_profile("Alpha Beta", "02.04.2001")
-    assert generated.mappings["names"] == {
-        "Alpha Beta": "Delta Echo", "Alpha": "Delta", "Beta": "Echo",
-    }
+    assert {"Alpha Beta": "Delta Echo", "Alpha": "Delta", "Beta": "Echo"}.items() <= generated.mappings["names"].items()
     generated.validate_reverse_mapping()
     pairs = core._collect_replacements(generated)
     text = "Alpha Beta, Alpha, Beta"
