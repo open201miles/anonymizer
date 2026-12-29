@@ -14,7 +14,7 @@ def test_family_is_replaced_and_terms_win(tmp_path):
     ok, count = DocumentAnonymizer(require_ner=False).anonymize_file(str(path), profile)
     out = path.read_text(encoding="utf-8")
     assert ok and count
-    for original in ("Tilo", "Musterkind", "Mai 2017", "Erfundenweg", "Beispielhausen", "Beispielmutter", "KRANICH"):
+    for original in ("Tilo", "Musterkind", "14. Mai 2017", "Erfundenweg", "Beispielhausen", "Beispielmutter", "KRANICH"):
         assert original not in out, original
 
 

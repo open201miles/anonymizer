@@ -207,13 +207,13 @@ class ProgressInfo:
 
 # Getrennt nach Geschlecht fuer konsistente Pronomen
 TARN_VORNAMEN_M = [
-    "Felix", "Jonas", "Paul", "Leon", "Finn", "Lukas", "Noah", "Elias",
-    "Ben", "Maximilian", "Tim", "David", "Moritz", "Julian", "Niklas", "Erik"
+    "Adalwin", "Balduin", "Dankwart", "Eginhard", "Friedmund", "Giselher", "Hartwin", "Isfried",
+    "Kunibert", "Leberecht", "Notker", "Ortwin", "Radulf", "Siegbert", "Volkwin", "Wunibald"
 ]
 
 TARN_VORNAMEN_W = [
-    "Lena", "Marie", "Sophie", "Emma", "Hannah", "Mia", "Clara", "Lina",
-    "Lea", "Anna", "Laura", "Sarah", "Julia", "Amara", "Emily", "Nina"
+    "Adelgund", "Balduina", "Dietlind", "Edelgard", "Friedegund", "Hadwig", "Irmtrud", "Kunigunde",
+    "Luitgard", "Mechthild", "Notburga", "Ortrud", "Richmut", "Sieglind", "Walburga", "Wiltrud"
 ]
 
 # Kombinierte Liste fuer Rueckwaertskompatibilitaet
@@ -221,7 +221,7 @@ TARN_VORNAMEN = TARN_VORNAMEN_M + TARN_VORNAMEN_W
 
 # Haeufige deutsche Vornamen fuer Gender-Erkennung
 DEUTSCHE_VORNAMEN_M = {
-    "jaden", "max", "paul", "leon", "jonas", "felix", "lukas", "elias", "ben", "noah",
+    "max", "paul", "leon", "jonas", "felix", "lukas", "elias", "ben", "noah",
     "tim", "david", "jan", "finn", "niklas", "moritz", "julian", "erik", "tom", "luca",
     "michael", "thomas", "peter", "hans", "klaus", "christian", "andreas", "stefan",
     "markus", "daniel", "tobias", "sebastian", "florian", "matthias", "alexander",
@@ -229,7 +229,7 @@ DEUTSCHE_VORNAMEN_M = {
     "karl", "josef", "heinrich", "werner", "günter", "jürgen", "horst", "dieter",
     "harald", "helmut", "manfred", "bernhard", "gerhard", "rainer", "rolf", "walter",
     # Zusätzliche Namen für bessere Erkennung
-    "skaven", "kevin", "justin", "jason", "brandon", "tyler", "ryan", "kyle",
+    "kevin", "justin", "jason", "brandon", "tyler", "ryan", "kyle",
     "pascal", "dennis", "sven", "lars", "nils", "björn", "jens", "uwe", "kai"
 }
 
@@ -243,9 +243,17 @@ DEUTSCHE_VORNAMEN_W = {
 }
 
 TARN_NACHNAMEN = [
-    "Bergmann", "Fischer", "Lindner", "Sommer", "Richter", "Vogel",
-    "Baumann", "Krause", "Werner", "Hartmann", "Lehmann", "Brandt",
-    "Keller", "Bauer", "Schuster", "Hofmann", "Albrecht", "Steiner"
+    "Tarnau", "Tarnbeck", "Tarnberger", "Tarndorf", "Tarnegger", "Tarnfeldt",
+    "Tarngruber", "Tarnhofer", "Tarnkamp", "Tarnleitner", "Tarnmoser", "Tarnreuter",
+    "Tarnrieder", "Tarnsen", "Tarnstedt", "Tarntaler", "Tarnwalder", "Tarnwieser",
+    "Tarnbichler", "Tarnbrunner", "Tarndahlke", "Tarndinger", "Tarneckart",
+    "Tarnehmke", "Tarnfahrner", "Tarnfink", "Tarnforster", "Tarngasser",
+    "Tarnglaser", "Tarngrabner", "Tarnhagen", "Tarnhainer", "Tarnheimer", "Tarnhellwig",
+    "Tarnhilbert", "Tarnhorner", "Tarnjansen", "Tarnkessler", "Tarnkirchner", "Tarnkofler",
+    "Tarnkreuter", "Tarnlechner", "Tarnlindner", "Tarnmarkert", "Tarnmeissner", "Tarnnagel",
+    "Tarnobermann", "Tarnpichler", "Tarnrainer", "Tarnreisinger", "Tarnritter", "Tarnsander",
+    "Tarnschuster", "Tarnseidel", "Tarnsteiner", "Tarnulmer", "Tarnvollmer",
+    "Tarnwagner", "Tarnweidner", "Tarnwimmer", "Tarnzeller"
 ]
 
 # Tarnadressen sind bewusst KEINE echten Orte (PB-15, Zweitpruefung O2): Frueher standen hier
@@ -821,7 +829,7 @@ EMAIL_PATTERN = re.compile(
     r'(?P<email>[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})',
     re.IGNORECASE
 )
-_OFFICIAL_EMAIL_DOMAIN_LABELS: frozenset = frozenset()  # offen: Freigabe der Liste
+_OFFICIAL_EMAIL_DOMAIN_LABELS = frozenset({"amt", "jugendamt", "firma"})
 
 _OCR_TOKEN = r'(?:[A-Z0-9_%+-](?:[ \t]+[A-Z0-9_%+-]){1,63}(?![A-Z0-9_%+-])|[A-Z0-9_%+-]{1,64})'
 _OCR_DOT = r'(?:[ \t]+\.[ \t]+|\.)'
@@ -1382,8 +1390,25 @@ INSTITUTION_PATTERN = re.compile(
     r'(?:[ \t]+[A-ZÄÖÜ][a-zäöüß]+){0,2}',
     re.UNICODE
 )
-_GENERIC_INSTITUTION_LABELS: frozenset = frozenset()  # offen: Freigabe der Liste
-_BARE_INSTITUTION_WORDS: frozenset = frozenset()  # offen: Freigabe der Liste
+_GENERIC_INSTITUTION_LABELS = {
+    "grundschule", "hauptschule", "realschule", "gesamtschule", "berufsschule",
+    "kinderklinik", "klinik", "kindergarten", "kita", "hort", "heim",
+    "werkstatt", "zentrum", "praxis", "internat", "wohnheim", "wohngruppe",
+    "arztpraxis", "ergotherapiepraxis", "pflegedienst", "förderzentrum",
+    "sozialpädiatrisches zentrum", "vorschule",
+}
+_BARE_INSTITUTION_WORDS = {
+    "förderschule", "gemeinschaftsschule", "werkrealschule", "musikschule", "tagesklinik",
+    "pflegeheim", "kinderheim", "autismuszentrum", "therapiezentrum",
+    "einkaufszentrum", "bewegungszentrum", "sprachzentrum", "jugendzentrum", "familienzentrum", "stadtzentrum",
+    "gemeindezentrum", "gesundheitszentrum", "beratungszentrum", "lernzentrum", "sportzentrum", "rechenzentrum",
+    "holzwerkstatt", "lernwerkstatt", "schreibwerkstatt", "fahrradwerkstatt", "autowerkstatt",
+    "hausarztpraxis", "kinderarztpraxis", "zahnarztpraxis", "facharztpraxis", "logopädiepraxis",
+    "augenklinik", "fachklinik", "rehaklinik", "uniklinik", "universitätsklinik",
+    "hochschule", "volkshochschule", "fahrschule", "sonderschule", "mittelschule", "privatschule", "regelschule",
+    "schwimmschule", "tanzschule", "sprachschule", "ganztagsschule", "seniorenheim", "altenheim", "altersheim",
+    "tierheim", "eigenheim", "waldkindergarten", "schulkindergarten", "regelkindergarten", "schülerhort",
+}
 
 
 def _is_generic_institution(value: str) -> bool:
@@ -1556,7 +1581,17 @@ _NER_LEADING_ROLE_NOUNS = _NER_GENERIC_ROLE_NOUNS | {
 # Fliesstext) als PERSON markiert. Ersetzung zerstoert den Satz ("Im Person008
 # sagte ...") ohne Datenschutzgewinn. Gilt nur fuer EINZELWORT-Treffer ohne
 # Anrede; erweiterbar.
-_NER_COMMON_WORDS: frozenset = frozenset()  # offen: Freigabe der Liste
+_NER_COMMON_WORDS = {
+    "alltag", "anziehen", "ausziehen", "daheim", "zuständig", "zustaendig", "situationen",
+    "freizeit", "verhalten", "essen", "spielen", "lernen", "schlafen", "waschen",
+    "wahrnehmung", "kommunikation", "sprache", "schule", "kindergarten", "beispiele",
+    "anlage", "aktendeckblatt", "arztbrief", "familie",
+    # Fachbegriffe aus Foerderberichten (PB-15): sonst werden sie zu "Person00X" und das Cloud-Modell
+    # bekommt kaum Fachinhalt
+    "fortschritte", "feinmotorik", "grobmotorik", "motorik", "sozialverhalten",
+    "ziele", "lesen", "schreiben", "üben", "grundschule", "jugendamt", "klasse", "konzept", "termine",
+    "alzheimer", "asperger", "autismus", "parkinson", "tourette",
+}
 # Endungen/Kopfwoerter typischer Gattungsbegriffe aus Foerderberichten. Bewusst
 # KEIN "-lich"/"-ig" (Nachnamen wie Ehrlich, Hennig).
 _NER_COMMON_SUFFIXES = ("ung", "ungen", "heit", "keit", "schaft", "tion", "tionen", "ismus", "tät")
@@ -3128,13 +3163,16 @@ class DocumentAnonymizer:
     def scan_text_for_sensitive_data(self, text: str, *, known_names: Iterable[str] | None = None,
                                      manual_terms: Iterable[str] | None = None,
                                      whitelist: Iterable[str] | None = None,
-                                     confirm_names: bool = True) -> Dict[str, List[str]]:
+                                     confirm_names: bool = True,
+                                     own_profile: "AnonymProfile | None" = None) -> Dict[str, List[str]]:
         """
         Scannt Text nach sensiblen Daten (Telefon, E-Mail, Adressen, Institutionen).
 
         Args:
             text: Der zu scannende Text
             confirm_names: Nur Namen melden, die auch das deutsche Modell als Namen sieht (`_confirmed_names`)
+            own_profile: Profil, mit dem der Text bereits pseudonymisiert wurde. Funde, die nur aus
+                dessen Ersatzwerten bestehen, werden nicht gemeldet (Nachpruefung einer Ausgabe).
 
         Returns:
             Dict mit Listen: {"phones": [...], "emails": [...], "addresses": [...], "institutions": [...]}
@@ -3231,6 +3269,8 @@ class DocumentAnonymizer:
             for value in contextual.get(key, []):
                 _append_unique(found[key], value)
 
+        if own_profile is not None:
+            found = _without_own_values(found, own_profile)
         return found
 
     @staticmethod
@@ -4573,6 +4613,27 @@ def reverse_mapping(mapping: Dict[str, str]) -> Dict[str, str]:
         if tarn not in result or len(original) > len(result[tarn]):
             result[tarn] = original
     return result
+
+
+def _without_own_values(found: Dict[str, List[str]], profile: "AnonymProfile") -> Dict[str, List[str]]:
+    """Funde verwerfen, von denen ohne die Ersatzwerte des Profils nur Anreden uebrig bleiben."""
+    own = {value for category in profile.mappings.values() for value in category.values() if value}
+    own |= {profile.tarnname, profile.fake_geburtsdatum}
+    names = [profile.tarnname, *profile.mappings.get("names", {}).values()]
+    own |= {part for name in names for part in name.split() if len(part) > 2 and not part.endswith(".")}
+    patterns = [re.compile(r"(?<!\w)" + re.escape(value) + r"(?!\w)", re.IGNORECASE)
+                for value in sorted(own, key=len, reverse=True) if value]
+
+    def foreign(finding: str) -> bool:
+        # auch ein Teilstueck eines Ersatzwerts (z. B. die Postleitzahl der Ersatzadresse) ist ein eigener Wert
+        part = re.compile(r"(?<!\w)" + re.escape(finding) + r"(?!\w)", re.IGNORECASE)
+        if any(part.search(value) for value in own):
+            return False
+        for pattern in patterns:
+            finding = pattern.sub(" ", finding)
+        return bool(re.search(r"\w", re.sub(r"(?i)\b(?:frau|herrn?|fr|hr|dr|prof|familie)\b", " ", finding)))
+
+    return {key: [value for value in values if foreign(value)] for key, values in found.items()}
 
 
 class DocumentDeanonymizer:
