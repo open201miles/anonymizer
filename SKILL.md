@@ -12,11 +12,8 @@ dependencies:
   optional:
     - python-docx        # Word-Dokumente
     - pypdf              # PDF-Scan (BSD-3-Clause)
-    - pikepdf            # PDF-Verschlüsselung (MPL-2.0)
     - openpyxl           # Excel
     - spacy              # NER-Personennamenerkennung (de_core_news_lg)
-    - PyMuPDF            # NUR PDF-Schwärzung, Extra "pdf-redact" (AGPL-3.0,
-                         # bewusst getrennt von "pdf"/"all" -- E08 2026-08-18)
 tags:
   - anonymisierung
   - datenschutz

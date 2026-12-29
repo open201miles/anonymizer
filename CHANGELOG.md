@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Geändert (bricht Verhalten)
+- Neuer Kern (aus der Weiterentwicklung im Schwesterprojekt übernommen): breitere Erkennung (Telefon, Kennungen, IBAN, Anschriften, Altersangaben, Angaben über Angehörige, Verwandte), Formate `.eml` und `.msg` (letzteres nur mit separat installiertem `extract-msg`).
+- PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.
+- `PyMuPDF` und `pikepdf` sind keine Abhängigkeiten mehr, das Extra `pdf-redact` ist entfallen.
+- Die Exporte `FITZ_AVAILABLE` und `PIKEPDF_AVAILABLE` sind entfallen, neu ist `MSG_AVAILABLE`.
+
 ## [Unreleased]
 
 ### 2026-11-27 — AI Modules Care: CLI-Versionsparität (`0.3.1`), Umlaut-Korrektur, PEP-639-Build-Fix (`setuptools>=77.0.3`), Pytest-Strictness & CI-Wheel-Check

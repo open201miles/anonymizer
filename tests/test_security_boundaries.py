@@ -20,7 +20,7 @@ from anonymizer_modul.core import (
     CRYPTO_AVAILABLE,
     DOCX_AVAILABLE,
     EXCEL_AVAILABLE,
-    FITZ_AVAILABLE,
+    PYPDF_AVAILABLE,
     DocumentAnonymizer,
     decrypt_key_file,
     encrypt_key_file,
@@ -1072,80 +1072,45 @@ class TestXlsxBoundary(unittest.TestCase):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
 
 
-@unittest.skipUnless(FITZ_AVAILABLE, "PyMuPDF required")
+def minimal_pdf(path: Path, line: str) -> None:
+    """Einseitiges PDF mit einer Textzeile, ohne PDF-Bibliothek."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({line}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    data += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    path.write_bytes(bytes(data))
+
+
+@unittest.skipUnless(PYPDF_AVAILABLE, "pypdf required")
 class TestPdfBoundary(unittest.TestCase):
-    def test_text_metadata_annotations_and_attachments_are_removed(self):
-        import fitz
-
+    def test_pdf_is_written_as_pseudonymized_text(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "case.pdf"
-            document = fitz.open()
-            page = document.new_page()
-            page.insert_text((72, 72), ORIGINAL)
-            page.add_text_annot((80, 80), ORIGINAL)
-            document.set_toc([[1, ORIGINAL, 1]])
-            document.set_metadata({"title": ORIGINAL})
-            if hasattr(document, "embfile_add"):
-                document.embfile_add("note.txt", ORIGINAL.encode("utf-8"))
-            document.save(path)
-            document.close()
-
-            success, count = DocumentAnonymizer(require_ner=False).anonymize_file(
-                str(path), profile()
-            )
+            path = Path(temp_dir).resolve() / "bericht.pdf"
+            minimal_pdf(path, f"Bericht ueber {ORIGINAL}.")
+            success, _count, output = DocumentAnonymizer().anonymize_file_with_output(str(path), profile())
             self.assertTrue(success)
-            self.assertGreater(count, 0)
-            reopened = fitz.open(path)
-            text = "\n".join(page.get_text() for page in reopened)
+            self.assertEqual(output, path.with_name("bericht.pdf.txt"))
+            text = output.read_text(encoding="utf-8")
+            self.assertIn(PSEUDONYM, text)
             self.assertNotIn(ORIGINAL, text)
-            self.assertNotIn(ORIGINAL, json.dumps(reopened.metadata or {}))
-            self.assertEqual(list(reopened[0].annots() or []), [])
-            self.assertEqual(reopened.get_toc(), [])
-            if hasattr(reopened, "embfile_names"):
-                self.assertEqual(reopened.embfile_names(), [])
-            reopened.close()
 
-    def test_image_content_fails_closed_and_preserves_original(self):
-        import base64
-        import fitz
-
-        png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        )
-        with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "image.pdf"
-            document = fitz.open()
-            page = document.new_page()
-            page.insert_image(fitz.Rect(10, 10, 20, 20), stream=png)
-            document.save(path)
-            document.close()
-            before = hashlib.sha256(path.read_bytes()).hexdigest()
-            success, count = DocumentAnonymizer(require_ner=False).anonymize_file(
-                str(path), profile()
-            )
-            self.assertFalse(success)
-            self.assertEqual(count, 0)
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
-
-    def test_requested_pdf_encryption_never_falls_back_to_plaintext(self):
-        import fitz
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "encrypt.pdf"
-            document = fitz.open()
-            page = document.new_page()
-            page.insert_text((72, 72), ORIGINAL)
-            document.save(path)
-            document.close()
-            before = hashlib.sha256(path.read_bytes()).hexdigest()
-            anonymizer = DocumentAnonymizer(require_ner=False)
-            with mock.patch.object(core, "PIKEPDF_AVAILABLE", False):
-                success, count = anonymizer._anonymize_pdf(
-                    path, profile(), encrypt_password="CHANGE-ME-IN-PRODUCTION"
-                )
-            self.assertFalse(success)
-            self.assertEqual(count, 0)
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+    def test_former_redaction_call_says_so(self):
+        with self.assertRaisesRegex(RuntimeError, "anonymize_file_with_output"):
+            DocumentAnonymizer()._anonymize_pdf(Path("x.pdf"), profile())
 
 
 class TestLegacyDocBoundary(unittest.TestCase):

@@ -54,7 +54,7 @@
 | **Named Entity Recognition** | spaCy-based NER (`de_core_news_lg`) with structural POS filtering (`POS == PROPN`) & anchor verification |
 | **Surface-Level Hardening** | Model-independent protection against German contraction words ("Beim", "Zum") and role vocabulary |
 | **Template Protection** | Hash-verified reference templates for official logos & letterheads without blanket exemptions (`SHA-256`) |
-| **Licensing Isolation** | MIT core; optional PDF content-stream redaction (PyMuPDF / AGPL-3.0) strictly isolated in `[pdf-redact]` |
+| **Licensing Isolation** | MIT; no copyleft dependency |
 | **Crawler- & Agent-Ready** | Machine-readable `llms.txt` in root directory for seamless autonomous discovery |
 
 ---
@@ -72,14 +72,8 @@ C:\_Local_Anon\venv\Scripts\python -m pip install -e "C:\Path\to\anonymizer[all]
 
 `cryptography` and `defusedxml` are mandatory core dependencies. Format extras can be installed selectively as `docx`, `pdf`, `excel`, or collectively as `all` — all four options remain 100% AGPL-free.
 
-PDF **redaction** (actual removal of sensitive text from the PDF content stream) requires the separate extra `pdf-redact` (PyMuPDF, AGPL-3.0):
-
 ```powershell
-# Standard: Scan, encrypt, AGPL-free
 python -m pip install -e ".[all]"
-
-# Additionally for true PDF content-stream redaction:
-python -m pip install -e ".[all,pdf-redact]"
 
 # Download spaCy language model
 python -m spacy download de_core_news_lg
@@ -228,7 +222,7 @@ sequenceDiagram
 - **Anchor Principle:** Multi-word NER matches (≥2 tokens, e.g. Firstname + Lastname) are considered sufficiently verified. Single-word matches are replaced only if an anchor is present: a known first name (lexicon) OR an immediately preceding honorific/title token ("Dr.", "Prof.", "Frau", "Herr"). Without an anchor, no destructive replacement occurs — the finding is routed to `ner_review_only` for human inspection.
 - **Model-Version-Robust Surface Hardening:** Candidates are surface-hardened independently of POS/lemma models: preposition-article contractions ("Beim", "Zum") are rejected, administrative vocabulary is filtered via prefix matching, and a dictionary check protects common words that would otherwise start a new subsequence.
 - Embedded media (`word/media`, `xl/media`) in DOCX/XLSX halts publication by default (no OCR guarantee). An optional trusted reference template (`trusted_template_path`) allows specific media entries whose SHA-256 hash matches the template byte-for-byte.
-- PDF redaction is non-reversible. `DocumentDeanonymizer` merely copies previously redacted PDFs; restoring original redacted PDF text is technically impossible.
+- PDFs are written as text; the original layout cannot be restored from it.
 
 ---
 
@@ -243,7 +237,7 @@ sequenceDiagram
 | `INV-LOCAL-05` | Anchor Verification | Single-word candidate names strictly require an anchor (title or lexicon entry); otherwise routed to `ner_review_only`. |
 | `INV-LOCAL-06` | Surface Hardening | German contractions ("Beim", "Zum") and administrative terms are filtered via prefix matching independently of model versions. |
 | `INV-LOCAL-07` | Trusted Template SHA-256 | Embedded media in office files passes publication only upon byte-identical SHA-256 hash matching against a trusted template. |
-| `INV-LOCAL-08` | AGPL Licensing Boundary | PDF content-stream redaction (PyMuPDF) is quarantined strictly in `pdf-redact`; core and default installations remain pure MIT. |
+| `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF appears neither in code nor in dependencies. |
 | `INV-LOCAL-09` | GDPR Art. 4(5) Parity | Architected as pseudonymization with authorized re-identification capabilities, not destructive irreversible destruction. |
 | `INV-LOCAL-10` | Atomic Directory Publish | Destination directories are assembled in isolated staging and swapped via atomic filesystem rename to prevent partial exposures. |
 
@@ -267,20 +261,12 @@ Production recommendation: Install `en_core_web_lg` only if English documents ar
 | `.txt`, `.md` | Word-boundary safe replacement of names, addresses, and entities |
 | `.docx` | Paragraphs, tables, and package-wide OOXML text/attributes including headers/footers, comments, and document metadata |
 | `.xlsx` | Cell values, dates, and package-wide OOXML attributes including comments, sheet metadata, and chart titles |
-| `.pdf` | True text redaction (with `pdf-redact`); removal of metadata, annotations, forms, links, attachments, and bookmarks |
+| `.pdf` | Text is read and written as `<name>.pdf.txt` |
 | `.doc` | Limited external text extraction; safe plaintext output as `.txt` |
 
-### PDF Redaction: Licensing Boundary (Decision E08)
+### PDF: text output
 
-`anonymizer` is MIT-licensed. **Scanning** PDFs relies on [`pypdf`](https://pypi.org/project/pypdf/) (BSD-3-Clause), optional **encryption** relies on [`pikepdf`](https://pypi.org/project/pikepdf/) (MPL-2.0) — both permissive.
-
-Actual **content-stream redaction** (`_anonymize_pdf`) requires [PyMuPDF](https://pypi.org/project/PyMuPDF/) (AGPL-3.0) because it removes sensitive text directly from the PDF content stream rather than merely drawing a visual black box over it. Therefore, this boundary is explicitly quarantined:
-
-- PyMuPDF resides exclusively in the separate extra `pdf-redact` — **not** in `pdf` or `all`. `pip install anonymizer-modul[all]` remains 100% AGPL-free.
-- Without `pdf-redact`, scanning and encrypting PDFs functions normally; `_anonymize_pdf()` cleanly returns `(False, 0)`.
-- `tests/test_no_agpl.py` enforces this boundary as a mandatory CI gate.
-
----
+PDFs are read with [`pypdf`](https://pypi.org/project/pypdf/) and written as a pseudonymised text file `<name>.pdf.txt`. The former in-PDF redaction was removed because it could leave names behind. PyMuPDF (AGPL) is not a dependency; `tests/test_no_agpl.py` enforces this.
 
 ## Legal Framework and GDPR Responsibility
 

@@ -2,8 +2,6 @@
 anonymizer_modul — Standalone-Anonymizer für personenbezogene Dokumente
 =======================================================================
 
-PRIVAT — klientenbezogene Daten, nicht veröffentlichen.
-
 Nutzung:
     from anonymizer_modul import DocumentAnonymizer, DocumentDeanonymizer, AnonymProfile
 
@@ -56,8 +54,7 @@ from .core import (
     CRYPTO_AVAILABLE,
     DOCX_AVAILABLE,
     PYPDF_AVAILABLE,
-    FITZ_AVAILABLE,
-    PIKEPDF_AVAILABLE,
+    MSG_AVAILABLE,
     EXCEL_AVAILABLE,
 )
 
@@ -91,7 +88,6 @@ __all__ = [
     "CRYPTO_AVAILABLE",
     "DOCX_AVAILABLE",
     "PYPDF_AVAILABLE",
-    "FITZ_AVAILABLE",
-    "PIKEPDF_AVAILABLE",
+    "MSG_AVAILABLE",
     "EXCEL_AVAILABLE",
 ]

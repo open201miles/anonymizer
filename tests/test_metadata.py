@@ -106,7 +106,7 @@ def test_ci_workflows_hardening():
     assert "cancel-in-progress: true" in content
 
     # Job timeouts
-    for job_name in ("test:", "test-pdf-redact:", "lint:", "bandit:"):
+    for job_name in ("test:", "lint:", "bandit:", "build:"):
         assert job_name in content, f"Job {job_name} missing from ci.yml"
 
     timeout_matches = re.findall(r"timeout-minutes:\s*15", content)
@@ -167,10 +167,8 @@ def test_license_and_third_party_sbom():
     assert "cryptography" in sbom_content
     assert "defusedxml" in sbom_content
     assert "pypdf" in sbom_content
-    assert "pikepdf" in sbom_content
     assert "openpyxl" in sbom_content
     assert "spacy" in sbom_content
-    assert "PyMuPDF" in sbom_content
 
 
 def test_manifest_version_parity():
@@ -253,10 +251,8 @@ def test_pyproject_pep639_and_agpl_isolation():
     assert 'license = "MIT"' in pyproject
     assert "License :: OSI Approved" not in pyproject
 
-    # E08 invariant: "all" extra must remain AGPL-free
-    assert '"pdf-redact" = ["PyMuPDF' in pyproject
-    all_block = re.search(r'all\s*=\s*\[(.*?)\]', pyproject, re.DOTALL).group(1)
-    assert "PyMuPDF" not in all_block, "'all' extra must never contain PyMuPDF (AGPL isolation)"
+    # PyMuPDF (AGPL) darf in keinem Extra stehen
+    assert not re.search(r'"(?i:pymupdf)', pyproject)
 
 
 def test_security_policy_sla_and_private_reporting():

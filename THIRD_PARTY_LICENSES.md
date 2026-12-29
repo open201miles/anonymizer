@@ -8,8 +8,8 @@ This document provides the Software Bill of Materials (Level 1 SBOM) inventory o
 
 | Invariant | Status | Verification Evidence |
 |---|---|---|
-| Core & `[all]` Permissive Purity | **PASS (0% Copyleft / 0% AGPL)** | All core and `[all]` dependencies use MIT, BSD-3-Clause, Apache-2.0, PSF-2.0, or file-level MPL-2.0 (`tests/test_no_agpl.py`) |
-| AGPL Quarantine (`INV-LOCAL-08`) | **PASS (Decision E08)** | `PyMuPDF` (AGPL-3.0) is strictly isolated in optional extra `[pdf-redact]` and confined to `_anonymize_pdf()` |
+| Core & `[all]` Permissive Purity | **PASS (0% Copyleft / 0% AGPL)** | All core and `[all]` dependencies use MIT, BSD-3-Clause, Apache-2.0, or PSF-2.0 (`tests/test_no_agpl.py`) |
+| AGPL Quarantine (`INV-LOCAL-08`) | **PASS** | PyMuPDF is neither imported nor listed as a dependency (`tests/test_no_agpl.py`) |
 | Dependency Integrity & Automated Supply Chain | **PASS** | Verified via `pip check` in CI (`Python 3.10–3.12`) and weekly `.github/dependabot.yml` monitoring (`pip` + `github-actions`) |
 | Vulnerability Disclosure & Remediation SLA | **PASS (`INV-SLA-09` / `INV-SLA-10`)** | 48h acknowledgement, 5 business days triage, 30 calendar days remediation goal in [`SECURITY.md`](SECURITY.md) |
 
@@ -62,22 +62,8 @@ These dependencies can be installed selectively (`docx`, `pdf`, `excel`, `ner`) 
 |---|---|---|---|---|---|
 | `python-docx` | `docx`, `all` | `>=1.0` | MIT License | [GitHub](https://github.com/python-openxml/python-docx) | Word document structure parsing and paragraph/table pseudonymization. |
 | `pypdf` | `pdf`, `all` | `>=4.0` | BSD-3-Clause | [GitHub](https://github.com/py-pdf/pypdf) | Read-only PDF text extraction for sensitive entity scanning without modifying PDF content. |
-| `pikepdf` | `pdf`, `all` | `>=8.0` | Mozilla Public License 2.0 (MPL-2.0) | [GitHub](https://github.com/pikepdf/pikepdf) | PDF AES-256 password protection and encryption without modifying source streams. |
 | `openpyxl` | `excel`, `all` | `>=3.1` | MIT License | [GitLab](https://foss.heptapod.net/openpyxl/openpyxl) | Excel spreadsheet parsing, comments sanitization, and sheet pseudonymization. |
 | `spacy` | `ner`, `all` | `>=3.7` | MIT License | [GitHub](https://github.com/explosion/spaCy) | Named Entity Recognition (NER) for identifying personal names (`PER`) in running text. |
-
----
-
-## Isolated PDF Content-Stream Redaction Extra (AGPL Boundary)
-
-In accordance with **Architectural Decision E08** (2026-08-18), PyMuPDF is strictly quarantined in its own optional extra `pdf-redact`:
-
-| Package | Extra | Minimum Version | License | Upstream Link | Boundary Notice |
-|---|---|---|---|---|---|
-| `PyMuPDF` (`fitz`) | `pdf-redact` | `>=1.22` | GNU Affero General Public License v3 (AGPL-3.0) | [PyPI](https://pypi.org/project/PyMuPDF/) | Required strictly for true in-stream vector text redaction in `_anonymize_pdf()`. Excluded from `all` and `pdf` extras. |
-
-> [!IMPORTANT]
-> PyMuPDF is licensed under AGPL-3.0. To protect downstream MIT distribution and bundling, `PyMuPDF` is NEVER included in default or `all` dependency sets. Users requiring deep vector redaction in PDFs must deliberately opt in via `pip install anonymizer-modul[pdf-redact]`.
 
 ---
 

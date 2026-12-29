@@ -53,7 +53,7 @@
 | **Namenerkennung** | spaCy-basierte NER (`de_core_news_lg`) mit POS-Filterung (`POS == PROPN`) & Anker-Validierung |
 | **Oberflächen-Härtung** | Modellversionsunabhängige Abwehr von Kontraktionen („Beim", „Zum") und Verwaltungswort-Filter |
 | **Template-Schutz** | Hash-verifizierte Referenztemplates für Logos & Briefköpfe ohne Pauschalfreigabe (`SHA-256`) |
-| **Lizenz-Isolation** | MIT-Kern; optionale PDF-Inhaltsstrom-Schwärzung (PyMuPDF / AGPL-3.0) strikt in `[pdf-redact]` isoliert |
+| **Lizenz-Isolation** | MIT; keine Copyleft-Abhängigkeit |
 | **Crawler- & Agent-Ready** | Maschinenlesbares `llms.txt` im Root für direkte Erkennung durch KI-Agenten |
 
 ---
@@ -71,14 +71,8 @@ C:\_Local_Anon\venv\Scripts\python -m pip install -e "C:\Pfad\zu\anonymizer[all]
 
 `cryptography` und `defusedxml` sind Kernabhängigkeiten. Format-Extras können gezielt als `docx`, `pdf`, `excel` oder gemeinsam als `all` installiert werden — alle vier bleiben vollständig AGPL-frei.
 
-PDF-**Schwärzung** (echte Textentfernung aus dem Inhaltsstrom) benötigt das separate Extra `pdf-redact` (PyMuPDF, AGPL-3.0):
-
 ```powershell
-# Standard: Scannen, Verschlüsseln, AGPL-frei
 python -m pip install -e ".[all]"
-
-# Zusätzlich für echte PDF-Schwärzung:
-python -m pip install -e ".[all,pdf-redact]"
 
 # spaCy Sprachmodelle laden
 python -m spacy download de_core_news_lg
@@ -227,7 +221,7 @@ sequenceDiagram
 - **Anker-Prinzip:** Mehrwort-NER-Treffer (≥2 Tokens, Vor+Nachname-Muster) gelten als hinreichend verifiziert. Einzelwort-Treffer werden nur ersetzt, wenn ein Anker vorliegt: ein bekannter deutscher Vorname (Lexikon) ODER ein unmittelbar vorangehendes Titel-/Anrede-Token („Dr.", „Prof.", „Frau", „Herr"). Ohne Anker erfolgt keine destruktive Ersetzung — der Treffer landet im Scan-Ergebnis (`ner_review_only`) zur manuellen Prüfung.
 - **Modellversions-robuste Oberflächen-Härtung:** Ergänzend zur POS-/Lemma-Prüfung wird jeder Span-Kandidat zusätzlich rein oberflächenbasiert gehärtet: Präposition-Artikel-Kontraktionen („Beim", „Zum") werden verworfen; Gattungsbegriffe per Präfixmatch gefiltert; ein deutsches Vokabular-Check schützt Wörter, die eine neue Teilsequenz eröffnen würden.
 - `word/media`- und `xl/media`-Einträge (eingebettete Bilder) in DOCX/XLSX blockieren standardmäßig die Veröffentlichung (keine OCR-Garantie). Ein vertrauenswürdiges Referenztemplate (`trusted_template_path`) erlaubt gezielt Medien, deren SHA-256-Hash byte-identisch aus diesem Template stammt.
-- PDF-Schwärzung ist nicht reversibel. `DocumentDeanonymizer` kopiert bereits geschwärzte PDFs lediglich weiter; eine Wiederherstellung des Originaltexts geschwärzter PDFs ist technisch unmöglich.
+- PDFs werden als Text ausgegeben; das Original-Layout lässt sich daraus nicht wiederherstellen.
 
 ---
 
@@ -242,7 +236,7 @@ sequenceDiagram
 | `INV-LOCAL-05` | Anchor Verification | Einzelwort-Namensfunde erfordern zwingend einen Anker (Titel wie Dr./Prof. oder Vorname im Lexikon); ansonsten wandern sie in `ner_review_only`. |
 | `INV-LOCAL-06` | Surface Hardening | Kontraktionen („Beim", „Zum") und Rollenvokabular werden modellunabhängig über Oberflächen-Präfixe abgewiesen. |
 | `INV-LOCAL-07` | Trusted Template SHA-256 | Eingebettete Bildmedien in Office-Dokumenten passieren nur bei exakter SHA-256-Byte-Übereinstimmung mit einem Referenztemplate. |
-| `INV-LOCAL-08` | AGPL Licensing Boundary | PDF-Inhaltsstrom-Schwärzung (PyMuPDF) ist streng im Extra `pdf-redact` gekapselt; das Standard-Modul bleibt vollständig permissiv (MIT). |
+| `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF ist weder im Code noch in den Abhängigkeiten. |
 | `INV-LOCAL-09` | DSGVO Art. 4(5) Parität | Technische Umsetzung als Pseudonymisierung mit Re-Identifizierungsoption für Berechtigte, nicht als irreversible Zerstörung. |
 | `INV-LOCAL-10` | Atomic Directory Publish | Zielverzeichnisse werden in einer isolierten Staging-Zone erzeugt und per atomarem Filesystem-Rename bereitgestellt. |
 
@@ -266,20 +260,12 @@ Empfehlung für Produktivinstallationen: `en_core_web_lg` nur installieren, wenn
 | `.txt`, `.md` | Wortgrenzensichere Ersetzung von Namen, Adressen und Entitäten |
 | `.docx` | Absätze, Tabellen und paketweite OOXML-Texte/-Attribute einschließlich Kopf-/Fußzeilen, Kommentaren und Metadaten |
 | `.xlsx` | Zelleninhalte, Datumswerte und OOXML-Attribute inklusive Kommentare, Blatt- und Dokumentmetadaten |
-| `.pdf` | Echte Textschwärzung (mit `pdf-redact`); Entfernung von Metadaten, Annotationen, Formularen, Links und Bookmarks |
+| `.pdf` | Text wird gelesen und als `<name>.pdf.txt` ausgegeben |
 | `.doc` | Begrenzte externe Textextraktion; sichere Ausgabe als `.txt` |
 
-### PDF-Schwärzung: Lizenzgrenze (Entscheidung E08)
+### PDF: Ausgabe als Text
 
-`anonymizer` ist MIT-lizenziert. Das **Scannen** von PDFs läuft über [`pypdf`](https://pypi.org/project/pypdf/) (BSD-3-Clause), die optionale **Verschlüsselung** über [`pikepdf`](https://pypi.org/project/pikepdf/) (MPL-2.0) — beide permissiv.
-
-Die **Schwärzung selbst** (`_anonymize_pdf`) benötigt dagegen [PyMuPDF](https://pypi.org/project/PyMuPDF/) (AGPL-3.0), da sie sensible Textstellen *tatsächlich* aus dem PDF-Inhaltsstrom entfernt, statt sie nur visuell zu überdecken. Deshalb ist die Grenze explizit gezogen:
-
-- PyMuPDF steht im eigenen Extra `pdf-redact` — **nicht** in `pdf` oder `all`. `pip install anonymizer-modul[all]` bleibt 100% AGPL-frei.
-- Ohne `pdf-redact` scannt und verschlüsselt das Modul PDFs normal; `_anonymize_pdf()` signalisiert kontrolliert `(False, 0)`.
-- `tests/test_no_agpl.py` stellt diese Grenze als CI-Gate dauerhaft sicher.
-
----
+PDFs werden mit [`pypdf`](https://pypi.org/project/pypdf/) gelesen und als pseudonymisierte Textdatei `<name>.pdf.txt` ausgegeben. Die frühere Schwärzung im PDF ist entfallen, weil sie Namen stehen lassen konnte. PyMuPDF (AGPL) ist keine Abhängigkeit; `tests/test_no_agpl.py` hält das fest.
 
 ## Rechtlicher Rahmen und Verantwortung
 
