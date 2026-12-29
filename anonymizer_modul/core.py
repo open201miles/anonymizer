@@ -624,9 +624,10 @@ def add_person_parts(names: Dict[str, str], name: str, fake: str, skip: Iterable
 # Namen, die auch gewoehnliche Woerter sind. ponytail: feste Liste; fehlt ein Wort, wird der Name ueberall ersetzt.
 _WORD_NAMES = frozenset("""alt april august bach berg braun busch ernst fest fischer frank frei freitag frieden froh
     am an bauer lange müller neu schneider weber frühling fuchs gross groß gut hahn herbst horn jung juni juli kaiser klein koch könig kraft kurz lang liebe
+    bald dorn engel herrlich profit richter
     mai mann may montag roth sauer schwarz sommer sonne sonntag stark stein stern vogel weiss weiß winter wolf""".split())
 # Anreden und Titel, auch hintereinander ("Frau Dr. med.", "Dipl.-Psych.").
-_TITLE_START = (r"(?:Frau|Herrn?|Fr\.|Hr\.|Dr\.(?:-Ing\.)?|Prof\.|PD"
+_TITLE_START = (r"(?:Frau(?!\w)|Herrn?(?!\w)|Fr\.|Hr\.|Dr\.(?:-Ing\.)?|Prof\.|PD(?!\w)"
                 r"|Dipl\.-[A-ZÄÖÜ][a-zäöü]+\.?(?:-[A-ZÄÖÜa-zäöü]+\.?)?)")
 _TITLE = rf"(?:{_TITLE_START}|(?:med|phil|jur|dent|rer|nat|habil)\.)"
 _TITLE_CHAIN = rf"(?:{_TITLE}\s+)+"
@@ -646,10 +647,11 @@ class _WordName(str):
 
 
 def _names_a_person(match: "re.Match") -> bool:
-    previous = re.search(r"(\S+)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
+    previous = re.search(r"([^\s<>]+)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
     word = previous.group(1).lstrip("([\"'„“") if previous else ""
+    word = re.sub(r"^.*[.!?](?=[A-ZÄÖÜ])", "", word)  # "angerufen.Der": HTML-Lesart ohne Tags
     title = word.casefold().rstrip(".")
-    if title in _PERSON_TITLES or title.startswith("dipl.-") or word in DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W:
+    if title in _PERSON_TITLES or title.startswith("dipl.-"):
         return True
     # Im Zweifel ersetzen: mitten im Satz und ohne Artikel davor.
     return bool(word) and (word[-1].isalpha() or word[-1] in ",)") and title not in _DETERMINERS
@@ -2185,7 +2187,7 @@ def _residual_originals(text: str, replacements: List[Tuple[str, str]]) -> List[
     for old, _ in replacements:
         flags = re.IGNORECASE if EMAIL_PATTERN.fullmatch(old) else 0
         pattern = re.compile(r'\b' + re.escape(old) + r'\b', flags)
-        if pattern.search(text):
+        if any(not isinstance(old, _WordName) or _names_a_person(m) for m in pattern.finditer(text)):
             residuals.append(old)
     return residuals
 
@@ -3477,6 +3479,9 @@ class DocumentAnonymizer:
                 candidate = value.strip()
                 if field_name in ("ner_person_names", "table_row_names"):
                     candidate = _strip_whitelisted_spans(candidate, whitelist or []).strip()
+                    first, _, rest = candidate.partition(" ")
+                    if rest and first.casefold() in _DETERMINERS:  # "Ein Fuchs": kein Vorname
+                        candidate = rest
                     if (not candidate or not _looks_like_person_name(candidate)
                             or _is_common_german_word(candidate, source_text)
                             or _is_non_person_ner_candidate(candidate, source_text)):
@@ -3518,7 +3523,8 @@ class DocumentAnonymizer:
                 remainder = re.sub(
                     rf"(?i)(?<![\w-])(?:{_TITLE}|(?:und|oder|sowie|frau|herrn?|dr|prof)\b)", " ", remainder)
                 words = re.findall(r"[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?", remainder)
-                words = [word for word in words if not _is_common_german_word(word, remainder)]
+                words = [word for word in words
+                         if word.casefold() not in _DETERMINERS and not _is_common_german_word(word, remainder)]
                 name = " ".join(words)
                 if not name or not _looks_like_person_name(name):
                     continue
@@ -4677,7 +4683,7 @@ class DocumentAnonymizer:
             term for mapping in profile.mappings.values() for term in mapping if term
         }
         identity_terms.update(getattr(profile, "identity_terms", []) or [])
-        word_names = set(profile.word_names)
+        word_names = {word.casefold() for word in profile.word_names}
         for url in re.findall(r"(?i)\b(?:https?|mailto|file):[^\s)>\]\"'\u241e]+", text):
             joined = re.sub(r"[\W_]", "", url).casefold()
             if any(len(t.split()) > 1 and re.sub(r"[\W_]", "", t).casefold() in joined for t in identity_terms):
@@ -4693,7 +4699,9 @@ class DocumentAnonymizer:
                         continue
                     if _is_everyday_word(match, term, profile):
                         continue
-                    if term in word_names and not _names_a_person(match):
+                    # Ein wortgleicher Name in Kleinschreibung ist das Wort ("wir warten lange"); auch in
+                    # entkodierten Fassungen und Linkzielen zaehlt dort nur der volle Name.
+                    if term.casefold() in word_names and (match.group(0)[:1].islower() or not _names_a_person(match)):
                         continue
                     return True
 
