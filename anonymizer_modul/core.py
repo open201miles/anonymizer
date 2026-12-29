@@ -126,6 +126,7 @@ class AnonymProfile:
     # konsistent bleiben.
     whitelist: List[str] = field(default_factory=list)
     word_names: List[str] = field(default_factory=list)  # wortgleiche Teilnamen, nur als Name ersetzen
+    skipped_officials: int = 0  # von der Titel-Ausnahme uebersprungene Eintraege; nur beim Anlegen gesetzt
     identity_terms: List[str] = field(default_factory=list)
 
     def validate_reverse_mapping(self) -> None:
@@ -603,11 +604,11 @@ def add_person_parts(names: Dict[str, str], name: str, fake: str, skip: Iterable
     Liefert die uebrigen Bestandteile (weitere Vornamen, vordere Nachnamensteile, Haelften von Doppelnamen),
     die ueber map_extra_name_words einen eigenen Tarnnamen bekommen.
     """
-    words = name.split()
+    words = re.sub(rf"^{_TITLE_CHAIN}", "", name).split()  # Titel sind keine Namen
     tarn = fake.split()
     if len(words) < 2 or len(tarn) < 2:
         return []
-    given, surname = split_full_name(name)
+    given, surname = split_full_name(" ".join(words))
     if given[0].casefold() in NAME_PARTICLES:  # "von Kranewitter": kein Vorname
         given, surname = [], words
     # "von Kranewitter" behaelt seinen Zusatz, sonst kaeme "Kranewitter" allein als "von Kranewitter" zurueck.
@@ -622,19 +623,36 @@ def add_person_parts(names: Dict[str, str], name: str, fake: str, skip: Iterable
 
 # Namen, die auch gewoehnliche Woerter sind. ponytail: feste Liste; fehlt ein Wort, wird der Name ueberall ersetzt.
 _WORD_NAMES = frozenset("""alt april august bach berg braun busch ernst fest fischer frank frei freitag frieden froh
-    frühling fuchs gross groß gut hahn herbst horn jung juni juli kaiser klein koch könig kraft kurz lang liebe
+    am an bauer lange müller neu schneider weber frühling fuchs gross groß gut hahn herbst horn jung juni juli kaiser klein koch könig kraft kurz lang liebe
     mai mann may montag roth sauer schwarz sommer sonne sonntag stark stein stern vogel weiss weiß winter wolf""".split())
-_PERSON_TITLES = frozenset({"frau", "herr", "herrn", "fr.", "hr.", "dr.", "prof.", "familie", "fam."})
+# Anreden und Titel, auch hintereinander ("Frau Dr. med.", "Dipl.-Psych.").
+_TITLE_START = (r"(?:Frau|Herrn?|Fr\.|Hr\.|Dr\.(?:-Ing\.)?|Prof\.|PD"
+                r"|Dipl\.-[A-ZÄÖÜ][a-zäöü]+\.?(?:-[A-ZÄÖÜa-zäöü]+\.?)?)")
+_TITLE = rf"(?:{_TITLE_START}|(?:med|phil|jur|dent|rer|nat|habil)\.)"
+_TITLE_CHAIN = rf"(?:{_TITLE}\s+)+"
+_PERSON_TITLES = frozenset("frau herr herrn fr hr dr prof pd familie fam med phil jur dent nat habil dr.-ing".split())
+# Nach diesen Woertern ist ein wortgleicher Name das gewoehnliche Wort ("der Bauer", "im Sommer").
+_DETERMINERS = frozenset("""der die das den dem des ein eine einen einem einer eines kein keine keinen keinem im am
+    zum zur beim vom ins ans dieser diese dieses diesen diesem jeder jede jedes jeden jedem sein seine seinen seinem
+    ihr ihre ihren ihrem mein meine meinen meinem unser unsere unseren unserem""".split())
+
+
+def _is_word_name(word: str) -> bool:
+    return len(word) <= 2 or word.casefold() in _WORD_NAMES
 
 
 class _WordName(str):
-    """Suchbegriff, der nur dort als Name zaehlt, wo eine Anrede oder ein Vorname davorsteht."""
+    """Suchbegriff, der nicht am Satzanfang und nicht nach einem Artikel als Name zaehlt, ausser nach einer Anrede."""
 
 
 def _names_a_person(match: "re.Match") -> bool:
-    previous = re.search(r"([^\W\d_]+\.?)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
-    title = previous.group(1) if previous else ""
-    return title.casefold() in _PERSON_TITLES or title in DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+    previous = re.search(r"(\S+)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
+    word = previous.group(1).lstrip("([\"'„“") if previous else ""
+    title = word.casefold().rstrip(".")
+    if title in _PERSON_TITLES or title.startswith("dipl.-") or word in DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W:
+        return True
+    # Im Zweifel ersetzen: mitten im Satz und ohne Artikel davor.
+    return bool(word) and (word[-1].isalpha() or word[-1] in ",)") and title not in _DETERMINERS
 
 
 def _generate_relative_tarnname(name: str, names: Dict[str, str], **options) -> str:
@@ -1654,8 +1672,8 @@ _NER_COMMON_HEADS = (
 # Anrede/Titel + Name: deterministisch, unabhaengig vom NER-Modell (NER verfehlt
 # Nachnamen, die auch Gattungsbegriffe sind, z. B. "Frau Beispiel").
 _TITLED_NAME_RE = re.compile(
-    r"(?<!\w)(?P<title>Frau|Herr|Fr\.|Hr\.|Dr\.(?:\s+(?:med|rer\.\s*nat|phil|jur|dent)\.)?|Prof\.(?:\s+Dr\.)?)"
-    r"\s+(?P<n1>[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?)"
+    rf"(?<!\w)(?P<title>{_TITLE_START}(?:\s+{_TITLE})*)"
+    r"\s+(?!(?:Frau|Herrn?|Dr|Prof|PD|Dipl)\b)(?P<n1>[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?)"
     r"(?:[ \t]+(?P<n2>[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?))?"
 )
 
@@ -1730,6 +1748,8 @@ def _is_common_german_word(name: str, text: str = "") -> bool:
 
 def _is_non_person_ner_candidate(name: str, text: str = "") -> bool:
     if re.search(r"(?i)(?:§|\bSGB\b|\bBGB\b)", name):
+        return True
+    if re.fullmatch(rf"{_TITLE}(?:\s+{_TITLE})*", name.strip()):
         return True
     if _TITLED_NAME_RE.fullmatch(name.strip()):
         return False
@@ -3494,10 +3514,9 @@ class DocumentAnonymizer:
                 remainder = name
                 for pattern in known_name_patterns:
                     remainder = pattern.sub(" ", remainder)
+                # Titel samt Punkt entfernen, sonst bleibt "Dr" aus "Frau Dr." als Name uebrig.
                 remainder = re.sub(
-                    r"(?i)\b(?:und|oder|sowie|frau|herr|fr\.|hr\.|dr\.|prof\.)\b",
-                    " ", remainder,
-                )
+                    rf"(?i)(?<![\w-])(?:{_TITLE}|(?:und|oder|sowie|frau|herrn?|dr|prof)\b)", " ", remainder)
                 words = re.findall(r"[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?", remainder)
                 words = [word for word in words if not _is_common_german_word(word, remainder)]
                 name = " ".join(words)
@@ -3632,6 +3651,7 @@ class DocumentAnonymizer:
         # Weitere Namen (nur wenn nicht auf Whitelist und keine Amtsperson)
         own_keys = set(mappings["names"])
         extra_words: List[str] = []
+        skipped_officials = 0
         if weitere_namen:
             for name in weitere_namen:
                 # Check ob explizit whitelisted
@@ -3640,13 +3660,13 @@ class DocumentAnonymizer:
 
                 # Gap 2620c: Titel-Anrede zerlegen, z.B. "Frau Beispiel" ->
                 # Phrase "Frau Beispiel" UND Nachname "Beispiel" alleinstehend.
-                m = re.match(r"^(?:Frau|Herr|Dr\.|Prof\.)\s+(.+)$", name)
+                m = re.match(rf"^{_TITLE_CHAIN}(.+)$", name)
                 if m:
                     title_fake = _generate_relative_tarnname(
                         name, mappings["names"], excluded_name_parts=excluded_name_parts)
                     mappings["names"][name] = title_fake
 
-                    bare = re.sub(r"^(?:(?:Frau|Herrn?|Dr\.|Prof\.|med\.)\s+)+", "", m.group(1))
+                    bare = m.group(1)
                     if bare not in mappings["names"] and bare not in whitelist_set:
                         bare_fake = _generate_relative_tarnname(
                             bare, mappings["names"], excluded_name_parts=excluded_name_parts)
@@ -3657,6 +3677,7 @@ class DocumentAnonymizer:
                 # Check ob Amtsperson durch Titel (z.B. "Dr. Meyer" -> "Dr." ist Title)
                 is_amtsperson = any(title in name for title in titles)
                 if is_amtsperson:
+                    skipped_officials += 1
                     continue
 
                 fake = _generate_relative_tarnname(
@@ -3665,11 +3686,14 @@ class DocumentAnonymizer:
                 ordered = " ".join(reversed(name.split(", ", 1))) if ", " in name else name
                 extra_words += add_person_parts(mappings["names"], ordered, fake, whitelist_set)
 
+        if skipped_officials:
+            logger.warning("%d Eintraege aus weitere_namen wegen der Titel-Ausnahme uebersprungen; "
+                           "sie werden nicht ersetzt.", skipped_officials)
         map_extra_name_words(mappings["names"], extra_words, excluded_name_parts)
         for name, fake in list(mappings["names"].items()):
             mappings["names"].setdefault(name.upper(), fake.upper())
         word_names = sorted(word for word in set(mappings["names"]) - own_keys - set(weitere_namen or [])
-                            if word.casefold() in _WORD_NAMES)
+                            if _is_word_name(word))
 
         # Geburtsdatum
         mappings["dates"][geburtsdatum] = fake_geb
@@ -3694,6 +3718,7 @@ class DocumentAnonymizer:
 
         return AnonymProfile(
             word_names=word_names,
+            skipped_officials=skipped_officials,
             client_id=client_id,
             tarnname=tarnname,
             fake_geburtsdatum=fake_geb,

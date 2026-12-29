@@ -87,3 +87,51 @@ def test_joined_or_doubly_encoded_name_in_a_link_fails_closed(tmp_path: Path, li
     path.write_text(f"[Akte]({link})", encoding="utf-8")
 
     assert not service().anonymize_file(str(path), profile)[0]
+
+
+@pytest.mark.parametrize("title", [
+    "Frau Dr.", "Dr. med.", "Herr Prof. Dr. phil.", "Dipl.-Psych.", "Frau Dipl.-Päd.", "Fr. Dr. med.",
+])
+def test_word_like_name_after_a_chain_of_titles(tmp_path: Path, title):
+    text = f"Es kam {title} Sommer. Der Sommer war heiß."
+    profile, path, out = run(tmp_path, ["Ottilie Sommer"], text)
+
+    assert f"{title} Sommer" not in out and "Der Sommer war heiß." in out
+    assert out.startswith(f"Es kam {title} "), out
+    assert restore(path, profile) == text
+
+
+@pytest.mark.parametrize("entry", ["Frau Dr. Ottilie Sommer", "Dipl.-Psych. Ottilie Sommer"])
+def test_titles_of_an_entry_are_not_names(entry):
+    names = service().create_profile("Quirin Zwetschgenbaum", "01.01.2015", weitere_namen=[entry]).mappings["names"]
+
+    assert "Ottilie" in names and "Sommer" in names
+    assert not {"Frau", "Dr.", "Dr", "Dipl.-Psych.", "Frau Dr"} & set(names)
+
+
+@pytest.mark.parametrize("surname", ["Le", "Am", "An", "Neu", "Lange", "Bauer", "Ott"[:2]])
+def test_short_or_word_like_surname(tmp_path: Path, surname):
+    text = f"{surname} war schon da. Dann kam {surname} dazu. Frau {surname} blieb."
+    profile, path, out = run(tmp_path, [f"Ottilie {surname}"], text)
+
+    assert out.startswith(f"{surname} war")
+    assert f"kam {surname}" not in out and f"Frau {surname}" not in out
+    assert restore(path, profile) == text
+
+
+def test_article_keeps_the_ordinary_word(tmp_path: Path):
+    text = "Sie ging zum Bauer und sah den Bauer."
+    _, _, out = run(tmp_path, ["Ottilie Bauer"], text)
+
+    assert out == text
+
+
+def test_skipped_officials_are_reported_without_names(caplog):
+    anonymizer = service()
+    anonymizer.global_whitelist["titles"] = ["Amtsrat"]
+
+    profile = anonymizer.create_profile("Quirin Zwetschgenbaum", "01.01.2015",
+                                        weitere_namen=["Amtsrat Kranewitter", "Ottilie Sommer"])
+
+    assert profile.skipped_officials == 1
+    assert "1 Eintr" in caplog.text and "Kranewitter" not in caplog.text

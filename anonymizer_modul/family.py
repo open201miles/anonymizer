@@ -7,7 +7,7 @@ from typing import Dict, Iterable, List, Tuple
 from .core import (
     DEUTSCHE_VORNAMEN_M, DEUTSCHE_VORNAMEN_W, AnonymProfile, _date_variant_pairs, _detect_gender,
     _generate_fake_address, _generate_fake_date_same_age, _generate_relative_tarnname, _generate_tarnname,
-    _is_fully_whitelisted, _WORD_NAMES, add_person_parts, map_extra_name_words, normalize_date, split_full_name, surname_forms,
+    _is_fully_whitelisted, _is_word_name, add_person_parts, map_extra_name_words, normalize_date, split_full_name, surname_forms,
 )
 
 _MANUAL_TITLES = ("Frau", "Herr", "Dr.", "Prof.", "Frau Dr.", "Herr Dr.", "Frau Prof.", "Herr Prof.")
@@ -140,7 +140,7 @@ def create_family_profile(client_name: str, geburtsdatum: str = "", *, parent_na
         extra.extend(add_person_parts(names, parent, fake_parent, wl))
     map_extra_name_words(names, extra, excluded)
     word_names = sorted(word for word in set(names) - own_keys - set(parent_names)
-                        if word.casefold() in _WORD_NAMES)
+                        if _is_word_name(word))
 
     if client_address and client_address not in wl:
         fake_address = _generate_fake_address()
