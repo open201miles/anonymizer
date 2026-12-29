@@ -29,7 +29,7 @@ from functools import lru_cache
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 from defusedxml import ElementTree
 
@@ -4555,7 +4555,7 @@ class DocumentAnonymizer:
     @staticmethod
     def _has_unmasked_sensitive_findings(text: str, profile: AnonymProfile) -> bool:
         # Auch hinter HTML-Entities und URL-Kodierung (Linkziele, alt/title, Kommentare) darf nichts stehen.
-        decoded = html.unescape(unquote(text))
+        decoded = html.unescape(unquote_plus(text))
         if decoded != text and DocumentAnonymizer._has_unmasked_sensitive_findings(decoded, profile):
             return True
         normalized_text = PLACEHOLDER_PATTERN.sub(

@@ -201,6 +201,35 @@ def test_encoded_name_in_a_hyperlink_target_fails_closed(tmp_path: Path, suffix)
     assert not service().anonymize_file(str(path), profile())[0]
 
 
+@pytest.mark.parametrize("suffix", [".eml", ".md", ".xlsx"])
+def test_plus_encoded_full_name_in_a_link_fails_closed(tmp_path: Path, suffix):
+    """Of further persons only the full name is known, so the surname alone is not replaced."""
+    third = core.AnonymProfile("K_TEST", "Adalwin Tarnau", "01.01.2015",
+                               mappings={"names": {"Ottilie Kranewitter": "Balduin Tarnheim"}})
+    target = "https://amt.example/?n=Ottilie+Kranewitter&tel=1%2B1"
+    path = tmp_path / f"a{suffix}"
+    if suffix == ".eml":
+        message = mail()
+        message.add_alternative(f'<a href="{target}">Akte</a>', subtype="html")
+        path.write_bytes(message.as_bytes())
+    elif suffix == ".md":
+        path.write_text(f"[Akte]({target})", encoding="utf-8")
+    else:
+        workbook = pytest.importorskip("openpyxl").Workbook()
+        workbook.active["A1"] = "Akte"
+        workbook.active["A1"].hyperlink = target
+        workbook.save(str(path))
+
+    assert not service().anonymize_file(str(path), third)[0]
+
+
+def test_harmless_plus_and_percent_signs_still_pass(tmp_path: Path):
+    path = tmp_path / "a.md"
+    path.write_text("C++ 1+1, 50% &amp; [Akte](https://amt.example/?q=a+b%20c)", encoding="utf-8")
+
+    assert service().anonymize_file(str(path), profile())[0]
+
+
 def test_plain_name_in_an_xlsx_hyperlink_is_replaced(tmp_path: Path):
     workbook = pytest.importorskip("openpyxl").Workbook()
     workbook.active["A1"] = "Akte"
