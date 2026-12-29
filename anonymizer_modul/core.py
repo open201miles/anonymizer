@@ -19,7 +19,6 @@ import re
 import secrets
 import shutil
 import stat
-import string
 import tempfile
 import unicodedata
 import zipfile
@@ -1441,8 +1440,8 @@ def _contact_line_names(text: str) -> List[str]:
         if not (PHONE_PATTERN.search(line) or EMAIL_PATTERN.search(line) or _labeled_phones(line)
                 or _find_street_addresses(line)):
             continue
-        for index, field in enumerate(re.split(r"[,;]", line)):
-            field = field.strip()
+        for index, part in enumerate(re.split(r"[,;]", line)):
+            field = part.strip()
             value = _CONTACT_PERSON_LABEL.sub("", field)
             if not _FULL_NAME.fullmatch(value) or _find_street_addresses(value):
                 continue
@@ -1840,7 +1839,8 @@ def _confirmed_names(names: List[str], text: str) -> List[str]:
     nlp = _spacy_model_cache.get("de_core_news_lg")
     if nlp is None or not names:
         return names
-    words = lambda value: set(re.findall(r"[^\W\d_]+", value))
+    def words(value):
+        return set(re.findall(r"[^\W\d_]+", value))
     confirmed = {word.capitalize() for word in DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W | _CALENDAR_FIRST_NAMES}
     for name in _detect_titled_names(text, []):
         confirmed |= words(name)
@@ -1854,7 +1854,8 @@ def _confirmed_names(names: List[str], text: str) -> List[str]:
 def _find_sensitive_emails(text: str, known_names: Iterable[str], whitelist: Iterable[str],
                            manual_terms: Iterable[str] = (), *, trusted_names: Iterable[str] = ()) -> list[str]:
     """Private providers or evidenced identity parts, never a guessed domain policy."""
-    normalize = lambda value: value.casefold().translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
+    def normalize(value):
+        return value.casefold().translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
     allowed = {value.strip().casefold() for value in whitelist if value.strip()}
     name_parts = set()
     full_names = set()
@@ -4321,7 +4322,6 @@ class DocumentAnonymizer:
             return False, 0
 
         count = 0
-        had_content = False
         sorted_replacements = self._sorted_replacements(profile)
 
         date_mappings = {}
@@ -4346,8 +4346,6 @@ class DocumentAnonymizer:
                         cell.comment = None
                     if cell.coordinate in phones:
                         cell.value = phones[cell.coordinate]
-                    if cell.value is not None and str(cell.value).strip():
-                        had_content = True
                     if cell.value and isinstance(cell.value, str):
                         new_value, occurrences = _apply_replacements(cell.value, sorted_replacements)
                         # Auch nach dem Ersetzen: In "07461 12345 / 746112345" trifft der Schlüssel nur die erste
@@ -4462,11 +4460,14 @@ class DocumentAnonymizer:
                 return is_safe_email(value)
             allowed = [*mapped_outputs, *whitelist]
             if kind == "phone":
-                normalize = lambda item: re.sub(r"\D", "", item)
+                def normalize(item):
+                    return re.sub(r"\D", "", item)
             elif kind in ("email", "ocr_email"):
-                normalize = lambda item: re.sub(r"\s+", "", item).casefold()
+                def normalize(item):
+                    return re.sub(r"\s+", "", item).casefold()
             else:
-                normalize = lambda item: re.sub(r"[^A-Z0-9]", "", item.upper())
+                def normalize(item):
+                    return re.sub(r"[^A-Z0-9]", "", item.upper())
             candidate = normalize(value)
             return bool(candidate and any(candidate == normalize(item) for item in allowed))
 

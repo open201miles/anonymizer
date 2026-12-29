@@ -42,22 +42,6 @@ def profile() -> AnonymProfile:
     )
 
 
-def fake_tokens(*specs):
-    """Baut eine Liste FakeToken aus (text, pos[, lemma])-Tupeln mit
-    fortlaufenden Zeichen-Offsets; das letzte Token bekommt keinen
-    trailing Whitespace."""
-    tokens = []
-    cursor = 0
-    for spec in specs:
-        text, pos = spec[0], spec[1]
-        lemma = spec[2] if len(spec) > 2 else text
-        tokens.append(FakeToken(text, pos=pos, lemma=lemma, idx=cursor))
-        cursor += len(text) + 1
-    if tokens:
-        tokens[-1].whitespace_ = ""
-    return tokens
-
-
 class TestDetectionBoundary(unittest.TestCase):
     def test_ooxml_identity_attributes_enter_discovery_without_cross_value_matches(self):
         email = "Attribute.Person@Clinic.invalid"
