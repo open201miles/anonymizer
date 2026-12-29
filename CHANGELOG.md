@@ -7,9 +7,13 @@
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 
 ### Neu
+- `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
+- Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.
+- `tests/test_detection_cases.py`: Erkennungsfälle mit erfundenen Angaben, darunter bekannte Grenzen als `xfail`.
 - `create_family_profile()`: Profil für eine Person samt Bezugspersonen, Anschrift und eigenen Begriffen.
 
 ### Geändert (bricht Verhalten)
+- `anonymize_file()` scannt das Dokument selbst und braucht dafür das Namensmodell (oder ausdrücklich `require_ner=False`).
 - `scan_*_for_sensitive_data()` meldet standardmäßig nur vom deutschen Modell bestätigte Namen (`confirm_names=True`). Ohne das veränderte ein daraus gebautes Profil normale Sätze.
 - Neuer Kern (aus der Weiterentwicklung im Schwesterprojekt übernommen): breitere Erkennung (Telefon, Kennungen, IBAN, Anschriften, Altersangaben, Angaben über Angehörige, Verwandte), Formate `.eml` und `.msg` (letzteres nur mit separat installiertem `extract-msg`).
 - PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.

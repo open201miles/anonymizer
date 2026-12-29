@@ -855,7 +855,7 @@ class TestPdfBoundary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir).resolve() / "bericht.pdf"
             minimal_pdf(path, f"Bericht ueber {ORIGINAL}.")
-            success, _count, output = DocumentAnonymizer().anonymize_file_with_output(str(path), profile())
+            success, _count, output = DocumentAnonymizer(require_ner=False).anonymize_file_with_output(str(path), profile())
             self.assertTrue(success)
             self.assertEqual(output, path.with_name("bericht.pdf.txt"))
             text = output.read_text(encoding="utf-8")

@@ -171,7 +171,7 @@ class TestTextRoundTrip(unittest.TestCase):
     """
 
     def setUp(self):
-        self.anon = DocumentAnonymizer()
+        self.anon = DocumentAnonymizer(require_ner=False)
         self.profile = self.anon.create_profile(
             real_name="Max Mustermann",
             geburtsdatum="15.03.2016",
