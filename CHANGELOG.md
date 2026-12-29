@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Behoben
+- `.eml`/`.msg` mit Anhang, PDF mit Anhang und Office-Dateien mit ungelesenen Teilen werden abgelehnt, statt als Erfolg zu gelten. Vorschaubilder werden entfernt.
+- `.eml`: Ungelesene Kopfzeilen sowie Vor- und Nachspann werden entfernt; ein im HTML kodierter Name lässt die Datei scheitern.
+- Verworfene Namen erscheinen wieder in der Prüfliste `ner_review_only`. `anonymize_file`/`anonymize_folder` melden ihre Anzahl (Log-Warnung, `AnonymResult.review_names`). Kodierte Namen in Verweisen lassen die Datei scheitern.
+- `.eml`: Der Absender bleibt nach Anonymisierung und Rückübersetzung erhalten.
+- Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
+
+### Neu
+- `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
+- Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.
+- `tests/test_detection_cases.py`: Erkennungsfälle mit erfundenen Angaben, darunter bekannte Grenzen als `xfail`.
+- `create_family_profile()`: Profil für eine Person samt Bezugspersonen, Anschrift und eigenen Begriffen.
+
+### Geändert (bricht Verhalten)
+- `.eml`: Mails mit irgendeinem Anhang oder angehängter Mail werden nicht mehr verarbeitet.
+- `AnonymProfile` hat die neuen Felder `whitelist` und `identity_terms`; sie werden im Schlüssel mitgespeichert.
+- `anonymize_file()` scannt das Dokument selbst und braucht dafür das Namensmodell (oder ausdrücklich `require_ner=False`).
+- `scan_*_for_sensitive_data()` meldet standardmäßig nur vom deutschen Modell bestätigte Namen (`confirm_names=True`). Ohne das veränderte ein daraus gebautes Profil normale Sätze.
+- Neuer Kern (aus der Weiterentwicklung im Schwesterprojekt übernommen): breitere Erkennung (Telefon, Kennungen, IBAN, Anschriften, Altersangaben, Angaben über Angehörige, Verwandte), Formate `.eml` und `.msg` (letzteres nur mit separat installiertem `extract-msg`).
+- PDF wird gelesen und als `<name>.pdf.txt` ausgegeben. Die Schwärzung im PDF ist entfallen, `_anonymize_pdf()` wirft `RuntimeError`.
+- `PyMuPDF` und `pikepdf` sind keine Abhängigkeiten mehr, das Extra `pdf-redact` ist entfallen.
+- Die Exporte `FITZ_AVAILABLE` und `PIKEPDF_AVAILABLE` sind entfallen, neu ist `MSG_AVAILABLE`.
+- Die Namenserkennung liefert eine Liste statt `(bestätigt, Prüfliste)`; die Prüfliste steht im Scan-Ergebnis unter `ner_review_only`. Die internen Härtungsfunktionen sind entfallen, ebenso deren elf Tests. Zwei bekannte Fehltreffer (ein Satzanfang, eine Kreisbezeichnung) sind in den Tests ausgenommen.
+- Excel-Zellkommentare sowie Kopf- und Fußzeilen werden entfernt statt umgeschrieben.
+- Die Schutzfunktionen des Moduls gelten auch für den neuen Kern (Namensmodell Pflicht, Schlüssel nicht in Cloud-Ordnern, Passwort ab 12 Zeichen, ungeprüfte Medien, Ordnerausgabe ganz oder gar nicht).
+
 ### 2026-11-27 — AI Modules Care: CLI-Versionsparität (`0.3.1`), Umlaut-Korrektur, PEP-639-Build-Fix (`setuptools>=77.0.3`), Pytest-Strictness & CI-Wheel-Check
 
 - **CLI-Versionsparität, Geburtsdatums-Offset & UTF-8-Umlaute (`anonymizer_modul/core.py`):**

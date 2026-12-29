@@ -53,7 +53,7 @@
 | **Namenerkennung** | spaCy-basierte NER (`de_core_news_lg`) mit POS-Filterung (`POS == PROPN`) & Anker-Validierung |
 | **Oberflächen-Härtung** | Modellversionsunabhängige Abwehr von Kontraktionen („Beim", „Zum") und Verwaltungswort-Filter |
 | **Template-Schutz** | Hash-verifizierte Referenztemplates für Logos & Briefköpfe ohne Pauschalfreigabe (`SHA-256`) |
-| **Lizenz-Isolation** | MIT-Kern; optionale PDF-Inhaltsstrom-Schwärzung (PyMuPDF / AGPL-3.0) strikt in `[pdf-redact]` isoliert |
+| **Lizenz-Isolation** | MIT; keine Copyleft-Abhängigkeit |
 | **Crawler- & Agent-Ready** | Maschinenlesbares `llms.txt` im Root für direkte Erkennung durch KI-Agenten |
 
 ---
@@ -71,14 +71,8 @@ C:\_Local_Anon\venv\Scripts\python -m pip install -e "C:\Pfad\zu\anonymizer[all]
 
 `cryptography` und `defusedxml` sind Kernabhängigkeiten. Format-Extras können gezielt als `docx`, `pdf`, `excel` oder gemeinsam als `all` installiert werden — alle vier bleiben vollständig AGPL-frei.
 
-PDF-**Schwärzung** (echte Textentfernung aus dem Inhaltsstrom) benötigt das separate Extra `pdf-redact` (PyMuPDF, AGPL-3.0):
-
 ```powershell
-# Standard: Scannen, Verschlüsseln, AGPL-frei
 python -m pip install -e ".[all]"
-
-# Zusätzlich für echte PDF-Schwärzung:
-python -m pip install -e ".[all,pdf-redact]"
 
 # spaCy Sprachmodelle laden
 python -m spacy download de_core_news_lg
@@ -223,11 +217,10 @@ sequenceDiagram
 - Schlüsseldateien werden mit Fernet authentifiziert verschlüsselt; der Schlüssel wird per PBKDF2-HMAC-SHA256 (480.000 Iterationen) aus einem Passwort abgeleitet. Die Ablage und ENV-Overrides in bekannten Cloud-Sync-Pfaden werden aktiv abgelehnt.
 - De-anonymisierte Klartextordner dürfen nicht in bekannte Cloud-Sync-Pfade geschrieben werden.
 - Die automatische Personennamenerkennung arbeitet standardmäßig fail-closed: Fehlen spaCy oder die konfigurierten Modelle, bricht der Scan ab. Ein reduzierter Modus muss explizit mit `require_ner=False` gewählt werden.
-- Die NER-Personennamenerkennung validiert erkannte PER-Spans strukturell über die Wortart (POS): Großschreibung ist im Deutschen **kein** Personen-Signal (jedes Substantiv wird großgeschrieben), daher zählen nur als Eigenname (`PROPN`) getaggte Tokens als Namensbestandteil. Ein zu weit gefasster NER-Span wird auf seine maximale zusammenhängende Namens-Teilsequenz gekürzt statt ganz verworfen.
-- **Anker-Prinzip:** Mehrwort-NER-Treffer (≥2 Tokens, Vor+Nachname-Muster) gelten als hinreichend verifiziert. Einzelwort-Treffer werden nur ersetzt, wenn ein Anker vorliegt: ein bekannter deutscher Vorname (Lexikon) ODER ein unmittelbar vorangehendes Titel-/Anrede-Token („Dr.", „Prof.", „Frau", „Herr"). Ohne Anker erfolgt keine destruktive Ersetzung — der Treffer landet im Scan-Ergebnis (`ner_review_only`) zur manuellen Prüfung.
-- **Modellversions-robuste Oberflächen-Härtung:** Ergänzend zur POS-/Lemma-Prüfung wird jeder Span-Kandidat zusätzlich rein oberflächenbasiert gehärtet: Präposition-Artikel-Kontraktionen („Beim", „Zum") werden verworfen; Gattungsbegriffe per Präfixmatch gefiltert; ein deutsches Vokabular-Check schützt Wörter, die eine neue Teilsequenz eröffnen würden.
+- Die Namenserkennung verbindet spaCy-NER, Anreden und eine Vornamenliste. Standardmäßig (`confirm_names=True`) werden nur Namen ersetzt, die das deutsche Modell, die Liste oder eine Anrede bestätigt.
+- **Prüfliste:** Erkannte, aber verworfene Namen stehen in `ner_review_only`. Sie werden nicht ersetzt und gehören von Hand geprüft. Ein Eintrag dort gilt nicht als Rest. `anonymize_file` und `anonymize_folder` nennen nur die Anzahl; wer die Namen sehen will, ruft vorher `scan_*` auf.
 - `word/media`- und `xl/media`-Einträge (eingebettete Bilder) in DOCX/XLSX blockieren standardmäßig die Veröffentlichung (keine OCR-Garantie). Ein vertrauenswürdiges Referenztemplate (`trusted_template_path`) erlaubt gezielt Medien, deren SHA-256-Hash byte-identisch aus diesem Template stammt.
-- PDF-Schwärzung ist nicht reversibel. `DocumentDeanonymizer` kopiert bereits geschwärzte PDFs lediglich weiter; eine Wiederherstellung des Originaltexts geschwärzter PDFs ist technisch unmöglich.
+- PDFs werden als Text ausgegeben; das Original-Layout lässt sich daraus nicht wiederherstellen.
 
 ---
 
@@ -238,24 +231,40 @@ sequenceDiagram
 | `INV-LOCAL-01` | Zero Network Egress | Das Modul führt keinerlei ausgehende Netzwerkverbindungen oder Cloud-Telemetrie durch; alle Scans und Transformationen sind 100% lokal. |
 | `INV-LOCAL-02` | Fail-Closed Contract | Bei jedem unerwarteten Dateityp, Parserfehler oder Symlink bricht der Veröffentlichungsprozess vor dem Schreiben ab. |
 | `INV-LOCAL-03` | Authenticated Encryption | Schlüsseldateien werden per Fernet mit PBKDF2-HMAC-SHA256 verschlüsselt; Ablage in Cloud-Sync-Verzeichnissen wird strikt verhindert. |
-| `INV-LOCAL-04` | Structural POS Filtering | spaCy PER-Spans werden gegen Wortart `POS == PROPN` gefiltert, um normale deutsche Substantive nicht fälschlich zu schwärzen. |
-| `INV-LOCAL-05` | Anchor Verification | Einzelwort-Namensfunde erfordern zwingend einen Anker (Titel wie Dr./Prof. oder Vorname im Lexikon); ansonsten wandern sie in `ner_review_only`. |
-| `INV-LOCAL-06` | Surface Hardening | Kontraktionen („Beim", „Zum") und Rollenvokabular werden modellunabhängig über Oberflächen-Präfixe abgewiesen. |
+| `INV-LOCAL-04` | Name Confirmation | Ersetzte Namen sind durch das deutsche Modell, die Vornamenliste oder eine Anrede bestätigt (`confirm_names=True`). |
+| `INV-LOCAL-05` | Review List | Erkannte, aber verworfene Namen stehen in `ner_review_only`. |
+| `INV-LOCAL-06` | No Unread Content | Mail-Anhänge, PDF-Anhänge und ungelesene Teile von Office-Dateien werden abgelehnt. |
 | `INV-LOCAL-07` | Trusted Template SHA-256 | Eingebettete Bildmedien in Office-Dokumenten passieren nur bei exakter SHA-256-Byte-Übereinstimmung mit einem Referenztemplate. |
-| `INV-LOCAL-08` | AGPL Licensing Boundary | PDF-Inhaltsstrom-Schwärzung (PyMuPDF) ist streng im Extra `pdf-redact` gekapselt; das Standard-Modul bleibt vollständig permissiv (MIT). |
+| `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF ist weder im Code noch in den Abhängigkeiten. |
 | `INV-LOCAL-09` | DSGVO Art. 4(5) Parität | Technische Umsetzung als Pseudonymisierung mit Re-Identifizierungsoption für Berechtigte, nicht als irreversible Zerstörung. |
 | `INV-LOCAL-10` | Atomic Directory Publish | Zielverzeichnisse werden in einer isolierten Staging-Zone erzeugt und per atomarem Filesystem-Rename bereitgestellt. |
 
 ---
 
+## Bekannte Grenzen
+
+Diese Fälle bleiben in der Ausgabe stehen; bitte von Hand danach suchen:
+
+1. Eine gesperrt geschriebene Webadresse (Leerzeichen zwischen den Buchstaben).
+2. Das Hochzeitsdatum eines Angehörigen in manchem Satzbau.
+3. Der Karyotyp `47,XXY`.
+4. Manche Krankheit in einer Zeile zur Familienanamnese.
+5. "Vorname von Nachname" in einer Kontaktzeile.
+
+Weitere Grenzen:
+
+- `.eml` und `.msg` mit irgendeinem Anhang, eingebetteten Bild oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
+- `own_profile` übergeht die Ersatzwerte des Profils. Ein echter Name, der nur aus diesen Ersatzwörtern besteht, gilt deshalb als sauber.
+- `allow_unverified_media=True` ist eine ausdrückliche Ausnahme: Bilder, eingebettete Objekte und Makros in Office-Dateien werden dann ungelesen veröffentlicht.
+
+---
+
 ## Modellversions-Sensitivität
 
-Die Qualität der automatischen Personennamenerkennung hängt vom installierten spaCy-Modell ab — getestet und empfohlen ist `de_core_news_lg` **3.8.0** (spaCy **3.8.14**). Ältere/neuere Modellversionen können abweichende POS-Tags/Lemmata liefern.
+Die Qualität der automatischen Personennamenerkennung hängt vom installierten spaCy-Modell ab — getestet und empfohlen ist `de_core_news_lg` **3.8.0** (spaCy **3.8.14**). Andere Modellversionen können andere Namen finden.
 
-**Wichtiger Betriebshinweis (RUN5-Befund):**
-Ist zusätzlich das englische `en_core_web_lg`-Modell installiert, kann es deutschen Fließtext eigenständig fehlerhaft als `PERSON` taggen — mit Lemmata, die sich nicht wie die deutsche Lemmatisierung verhalten (z. B. bleibt das Lemma einer substantivierten Präposition/eines Verbs bei der englischen Pipeline großgeschrieben). Die reine POS-/Lemma-Prüfung greift gegen dieses Muster nicht zuverlässig; deshalb verfügt Version 0.3.1 über eine vom Modell unabhängige Oberflächen-Härtung (Kontraktionswörter, Gattungsbegriff-Präfixmatch, Vokabular-Check).
+`en_core_web_lg` nur installieren, wenn tatsächlich englischsprachige Dokumente verarbeitet werden; auf deutschem Fließtext meldet es Wörter als Personen.
 
-Empfehlung für Produktivinstallationen: `en_core_web_lg` nur installieren, wenn tatsächlich englischsprachige Dokumente verarbeitet werden — für rein deutsche Aktenbestände genügt `de_core_news_lg` allein.
 
 ---
 
@@ -266,20 +275,14 @@ Empfehlung für Produktivinstallationen: `en_core_web_lg` nur installieren, wenn
 | `.txt`, `.md` | Wortgrenzensichere Ersetzung von Namen, Adressen und Entitäten |
 | `.docx` | Absätze, Tabellen und paketweite OOXML-Texte/-Attribute einschließlich Kopf-/Fußzeilen, Kommentaren und Metadaten |
 | `.xlsx` | Zelleninhalte, Datumswerte und OOXML-Attribute inklusive Kommentare, Blatt- und Dokumentmetadaten |
-| `.pdf` | Echte Textschwärzung (mit `pdf-redact`); Entfernung von Metadaten, Annotationen, Formularen, Links und Bookmarks |
+| `.pdf` | Text wird gelesen und als `<name>.pdf.txt` ausgegeben; PDFs mit Anhang werden abgelehnt |
+| `.eml` | Kopfzeilen und Textteile; Mails mit irgendeinem Anhang werden abgelehnt |
+| `.msg` | Ausgabe als `.txt` (braucht `extract-msg`); Mails mit Anhang werden abgelehnt |
 | `.doc` | Begrenzte externe Textextraktion; sichere Ausgabe als `.txt` |
 
-### PDF-Schwärzung: Lizenzgrenze (Entscheidung E08)
+### PDF: Ausgabe als Text
 
-`anonymizer` ist MIT-lizenziert. Das **Scannen** von PDFs läuft über [`pypdf`](https://pypi.org/project/pypdf/) (BSD-3-Clause), die optionale **Verschlüsselung** über [`pikepdf`](https://pypi.org/project/pikepdf/) (MPL-2.0) — beide permissiv.
-
-Die **Schwärzung selbst** (`_anonymize_pdf`) benötigt dagegen [PyMuPDF](https://pypi.org/project/PyMuPDF/) (AGPL-3.0), da sie sensible Textstellen *tatsächlich* aus dem PDF-Inhaltsstrom entfernt, statt sie nur visuell zu überdecken. Deshalb ist die Grenze explizit gezogen:
-
-- PyMuPDF steht im eigenen Extra `pdf-redact` — **nicht** in `pdf` oder `all`. `pip install anonymizer-modul[all]` bleibt 100% AGPL-frei.
-- Ohne `pdf-redact` scannt und verschlüsselt das Modul PDFs normal; `_anonymize_pdf()` signalisiert kontrolliert `(False, 0)`.
-- `tests/test_no_agpl.py` stellt diese Grenze als CI-Gate dauerhaft sicher.
-
----
+PDFs werden mit [`pypdf`](https://pypi.org/project/pypdf/) gelesen und als pseudonymisierte Textdatei `<name>.pdf.txt` ausgegeben. Die frühere Schwärzung im PDF ist entfallen, weil sie Namen stehen lassen konnte. PyMuPDF (AGPL) ist keine Abhängigkeit; `tests/test_no_agpl.py` hält das fest.
 
 ## Rechtlicher Rahmen und Verantwortung
 
