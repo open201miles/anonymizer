@@ -147,13 +147,13 @@ CASES = [
     case(_pdf, ["Quell", "wasser", "Hilke"], ["Spielnach"], parents=[MUM], suffix=".pdf"),
     # Telefonnummern in Tabellenzellen
     case(_rows(["Name", "Telefon", "Dauer"], [CLIENT, 3920013, 40]), ["3920013"], ["40"], suffix=".xlsx"),
-    case(_rows(["Rückruf", "030 23125017"], ["Handy", "+49 171 3920012"], ["Akte", 3023125017],
+    case(_rows(["Rückruf", "069 90009017"], ["Handy", "+49 171 3920012"], ["Akte", 6990009017],
                ["Notiz", 491713920012], ["Betrag", 987654321]),
-         ["3023125017", "491713920012"], ["987654321"], suffix=".xlsx"),
-    case(_rows(["Telefon", "030 23125017"], ["Eltern", "030 23125017 / 3023125017"]),
-         ["3023125017", "030 23125017"], ["Eltern"], suffix=".xlsx"),
-    case("Die Eltern sind unter +49 30 23125017 / +49 171 3920012 erreichbar, oft mittags.",
-         ["30 23125017", "171 3920012"], ["oft mittags"]),
+         ["6990009017", "491713920012"], ["987654321"], suffix=".xlsx"),
+    case(_rows(["Telefon", "069 90009017"], ["Eltern", "069 90009017 / 6990009017"]),
+         ["6990009017", "069 90009017"], ["Eltern"], suffix=".xlsx"),
+    case("Die Eltern sind unter +49 69 90009017 / +49 171 3920012 erreichbar, oft mittags.",
+         ["69 90009017", "171 3920012"], ["oft mittags"]),
     # Webadressen mit ungewohnter Endung
     case("Die Logopädie steht unter www.logo-quellwasser.example im Netz.", ["quellwasser.example"], ["im Netz"]),
     case("Plätze bucht man über https://praxis-quellwasser.test/plan, das klappt gut.",
@@ -169,9 +169,9 @@ CASES = [
 ] + [
     # Namen in voller Kontaktzeile
     case(line, ["Ottilie", "Kranewitter"], [line.rsplit(", ", 1)[1]], marks=NEEDS_MODEL) for line in (
-        "Kontakt: Ottilie Kranewitter, Ahornweg 6, Tel. 030 23125019, Schulassistenz Zusatzkraft Gruppe Nachmittag",
-        "Ansprechpartnerin Ottilie Kranewitter, Ahornweg 6, Tel. 030 23125019, Diagnose Asthma, Therapie Ergotherapie",
-        "Tel. 030 23125019, Ottilie von Kranewitter, Teamleitung, Familienhilfe, Begleitung, Testung")
+        "Kontakt: Ottilie Kranewitter, Ahornweg 6, Tel. 069 90009019, Schulassistenz Zusatzkraft Gruppe Nachmittag",
+        "Ansprechpartnerin Ottilie Kranewitter, Ahornweg 6, Tel. 069 90009019, Diagnose Asthma, Therapie Ergotherapie",
+        "Tel. 069 90009019, Ottilie von Kranewitter, Teamleitung, Familienhilfe, Begleitung, Testung")
 ] + [
     # normale Sätze dürfen nicht verfälscht werden
     case(sentence, kept=[sentence]) for sentence in (
@@ -192,7 +192,7 @@ CASES = [
 # Bekannte Grenzen: diese Fälle erfüllt auch der Kern nicht, aus dem die Erkennung übernommen ist.
 # Der erste bis vierte sowie "Ottilie von" lassen Angaben stehen, die übrigen ersetzen zu viel.
 KNOWN_LIMITS = ("P r a x i s", "Der Bruder heiratete", "Befund:", "Großvater", "Turnen Di", "Frau Freitag",
-                "Tel. 030 23125019, Ottilie", "Die Mutter hat Durchschlaf", "Die Mutter ist Anfang",
+                "Tel. 069 90009019, Ottilie", "Die Mutter hat Durchschlaf", "Die Mutter ist Anfang",
                 "Telefon 04.02.2025")
 CASES = [pytest.param(*item.values, marks=[*item.marks, pytest.mark.xfail(reason="bekannte Grenze", strict=False)])
          if str(item.values[0]).startswith(KNOWN_LIMITS) else item for item in CASES]
