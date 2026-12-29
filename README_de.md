@@ -254,7 +254,7 @@ Diese Fälle bleiben in der Ausgabe stehen; bitte von Hand danach suchen:
 Weitere Grenzen:
 
 - `.eml` und `.msg` mit Anhang oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
-- `.eml`: Eingebettete Bilder (inline oder per `cid` eingebunden, z. B. ein Logo in der Signatur) werden samt Verweis entfernt; die Anzahl steht im Protokoll und in `AnonymResult.removed_images`. Auch ein Bild mit Inhalt (ein inline eingefügtes, abfotografiertes Schreiben) wird entfernt. Bei `.msg` lassen sich eingebettete Bilder nicht sicher von Anhängen unterscheiden, deshalb wird weiter abgelehnt.
+- `.eml`: Eingebettete Bilder (inline oder per `cid` eingebunden, z. B. ein Logo in der Signatur) werden samt Verweis entfernt, ebenso `data:`-Bilder in HTML und CSS; der Fließtext bleibt unverändert. Die Anzahl steht im Protokoll und in `AnonymResult.removed_images`. Auch ein Bild mit Inhalt (ein inline eingefügtes, abfotografiertes Schreiben) wird entfernt. Bei `.msg` lassen sich eingebettete Bilder nicht sicher von Anhängen unterscheiden, deshalb wird weiter abgelehnt.
 - `own_profile` übergeht die Ersatzwerte des Profils. Ein echter Name, der nur aus diesen Ersatzwörtern besteht, gilt deshalb als sauber.
 - `allow_unverified_media=True` ist eine ausdrückliche Ausnahme: Bilder, eingebettete Objekte und Makros in Office-Dateien werden dann ungelesen veröffentlicht.
 

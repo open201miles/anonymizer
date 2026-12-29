@@ -2637,27 +2637,64 @@ def _inline_images(message) -> list:
             and (part.get_content_disposition() == "inline" or str(part.get("Content-ID", "")).strip("<> ") in cids)]
 
 
+_CSS_DATA_IMAGE = re.compile(
+    r"""url\(\s*(?:"data:image/[^"]*"|'data:image/[^']*'|(?:&quot;|&#3[49];)?data:image/[^)\s]*)\s*\)""", re.IGNORECASE)
+_ATTR_DATA_IMAGE = re.compile(
+    r"""(\s(?:src|srcset|background|poster|href|xlink:href)\s*=\s*)(?:"data:image/[^"]*"|'data:image/[^']*'|data:image/[^\s>]*)""",
+    re.IGNORECASE)
+
+
+def _strip_html_images(markup: str) -> Tuple[str, int]:
+    """Entfernt cid- und data:-Bilder aus dem Markup, nie Fliesstext; liefert die Zahl der data:-Bilder."""
+    count = 0
+
+    def image(match):
+        nonlocal count
+        tag = match.group(0).lower()
+        if "data:image/" in tag:
+            count += 1
+            return ""
+        return "" if "cid:" in tag else match.group(0)
+
+    def attributes(match):
+        nonlocal count
+        tag, found = _ATTR_DATA_IMAGE.subn(r'\1""', match.group(0))
+        count += found
+        return tag
+
+    def cid(match):  # die Kennung traegt oft den Dateinamen
+        return re.sub(r"""(?i)cid:[^"'\s>)\]]+""", "cid:", match.group(0))
+
+    markup, found = _CSS_DATA_IMAGE.subn("url()", _IMAGE_TAG.sub(image, markup))
+    count += found
+    markup = re.sub(r"<[^>]*>", attributes, markup)
+    return re.sub(r"(?i)<[^>]*>|url\([^)]*\)", cid, markup), count
+
+
 def _strip_inline_images(path: Path) -> int:
-    """Entfernt eingebettete Bilder samt Verweis, alt-Text und Dateiname; liefert ihre Anzahl."""
+    """Entfernt eingebettete Bilder samt Verweis, auch data:-Bilder; liefert ihre Anzahl.
+
+    Fliesstext bleibt Zeichen fuer Zeichen erhalten: Ein Bild heisst schnell "Bild" oder wie eine Person.
+    """
     message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
     images = _inline_images(message)
-    if not images:
-        return 0
-    names = {image.get_filename() for image in images} - {None, ""}
+    count, changed = len(images), bool(images)
     for part in message.walk():
         if part.is_multipart():
             part.set_payload([child for child in part.get_payload() if child not in images])
         elif part.get_content_maintype() == "text" and part.get_content_disposition() != "attachment":
             text = part.get_content()
-            new = _IMAGE_TAG.sub(lambda m: "" if "cid:" in m.group(0).lower() else m.group(0), text)
-            new = re.sub(r"(?i)\[cid:[^\]]*\]", "", new)
-            new = re.sub(r"""(?i)cid:[^"'\s>)\]]+""", "cid:", new)  # die Kennung traegt oft den Dateinamen
-            for name in names:
-                new = new.replace(name, "")
+            if part.get_content_subtype() == "html":
+                new, found = _strip_html_images(text)
+                count += found
+            else:  # Platzhalter der Mailprogramme fuer das Bild
+                new = re.sub(r"(?i)\[(?:cid|image):[^\]\r\n]*\]", "", text) if images else text
             if new != text:
+                changed = True
                 part.set_content(new, subtype=part.get_content_subtype())
-    path.write_bytes(message.as_bytes(policy=_email_policy.default))
-    return len(images)
+    if changed:
+        path.write_bytes(message.as_bytes(policy=_email_policy.default))
+    return count
 
 
 def _unread_content_reason(path: Path) -> str:

@@ -255,7 +255,7 @@ These cases stay in the output; check for them by hand:
 Further limits:
 
 - `.eml` and `.msg` with an attachment or attached mail are refused. Processing attachments is not implemented.
-- `.eml`: embedded pictures (inline or referenced by `cid`, e.g. a signature logo) are removed together with their reference; the number is logged and returned in `AnonymResult.removed_images`. A picture that carries content (a photographed letter pasted inline) is removed as well. `.msg` cannot tell embedded pictures from attachments reliably, so it is still refused.
+- `.eml`: embedded pictures (inline or referenced by `cid`, e.g. a signature logo) are removed together with their reference, as are `data:` pictures in HTML and CSS; the running text is left as it is. The number is logged and returned in `AnonymResult.removed_images`. A picture that carries content (a photographed letter pasted inline) is removed as well. `.msg` cannot tell embedded pictures from attachments reliably, so it is still refused.
 - `own_profile` ignores the profile's own replacement values. A real name that consists only of those replacement words therefore counts as clean.
 - `allow_unverified_media=True` is an explicit opt-out: images, embedded objects and macros in office files are then published unread.
 
