@@ -174,6 +174,52 @@ class AnonymProfile:
     created: str = ""
     version: int = 1
 
+    def validate_reverse_mapping(self) -> None:
+        """Check this snapshot without changing it or exposing its values.
+
+        A successful check covers the mapping entries, not arbitrary surrounding
+        text, document coverage or the caller's authority to restore a report.
+        """
+        error = "invalid reverse mapping"
+        if not isinstance(self.mappings, dict):
+            raise TypeError(error)
+        pairs = set()
+        for category in self.mappings.values():
+            if not isinstance(category, dict):
+                raise TypeError(error)
+            for original, alias in category.items():
+                if not all(isinstance(v, str) and v.strip() for v in (original, alias)):
+                    raise ValueError(error)
+                pairs.add((original, alias))
+
+        # Collapse only exact duplicate registrations. Check both directions
+        # before any dict inversion or category merge could hide a conflict.
+        values = {value for pair in pairs for value in pair}
+        if not pairs or len(values) != 2 * len(pairs):
+            raise ValueError(error)
+        # create_profile also registers the first and last names separately.
+        # Only allow overlaps whose whole and component substitutions agree
+        # exactly in both directions. The bijection above rules out aliases
+        # shared by different originals, even across categories.
+        components = {}
+        names = self.mappings.get("names", {})
+        for original, alias in names.items():
+            if re.fullmatch(r"\w+ \w+", original) and re.fullmatch(r"\w+ \w+", alias):
+                parts = original.split()
+                if [names.get(part) for part in parts] == alias.split():
+                    components[original] = parts
+                    components[alias] = alias.split()
+
+        for value in values:
+            pattern = _mapping_pattern(value)
+            if not pattern.fullmatch(value):
+                raise ValueError(error)
+            if any(
+                pattern.search(other) for other in values
+                if other != value and value not in components.get(other, ())
+            ):
+                raise ValueError(error)
+
 
 @dataclass
 class AnonymResult:
@@ -389,6 +435,14 @@ def _generate_fake_institution(original: str) -> str:
     return f"{prefix}{found_suffix} {stadt}"
 
 
+def _mapping_pattern(old: str) -> re.Pattern[str]:
+    # RFC email domains are case-insensitive and real documents commonly vary
+    # the local-part casing as well. Keep name replacement conservative, but
+    # make discovered email mappings cover every spelling variant.
+    flags = re.IGNORECASE if EMAIL_PATTERN.fullmatch(old) else 0
+    return re.compile(r'\b' + re.escape(old) + r'\b', flags)
+
+
 def _replace_word_boundary(text: str, old: str, new: str) -> Tuple[str, int]:
     """
     Ersetzt `old` in `text` NUR an Wortgrenzen (nicht als blinder Teilstring).
@@ -404,11 +458,7 @@ def _replace_word_boundary(text: str, old: str, new: str) -> Tuple[str, int]:
     """
     if not old:
         return text, 0
-    # RFC email domains are case-insensitive and real documents commonly vary
-    # the local-part casing as well. Keep name replacement conservative, but
-    # make discovered email mappings cover every spelling variant.
-    flags = re.IGNORECASE if EMAIL_PATTERN.fullmatch(old) else 0
-    pattern = re.compile(r'\b' + re.escape(old) + r'\b', flags)
+    pattern = _mapping_pattern(old)
     count = len(pattern.findall(text))
     if count:
         text = pattern.sub(lambda m: new, text)
