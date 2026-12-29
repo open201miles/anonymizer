@@ -2,7 +2,9 @@
 
 import types
 import zipfile
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
 from pathlib import Path
 
 import pytest
@@ -50,7 +52,7 @@ def with_inline_image():
     return message
 
 
-@pytest.mark.parametrize("build", [with_text_attachment, with_attached_mail, with_inline_image])
+@pytest.mark.parametrize("build", [with_text_attachment, with_attached_mail])
 def test_mail_with_attachment_is_refused_and_nothing_is_published(tmp_path: Path, build):
     source = tmp_path / "in"
     source.mkdir()
@@ -255,3 +257,179 @@ def test_uncertain_names_are_counted_without_naming_them(tmp_path: Path, monkeyp
     assert not result.errors
     assert result.review_names == {"file-1": 1}
     assert "1 unsichere" in caplog.text and "Brunhild" not in caplog.text
+
+
+PICTURE = "logo-zwetschgenbaum.png"
+
+
+def with_signature_logo(disposition="inline"):
+    message = mail()
+    message.set_content(f"Guten Tag {NAME}.\n[cid:{PICTURE}@kennung]\n")
+    message.add_alternative(f'<p>Guten Tag {NAME}.</p><img alt="{NAME} > Logo" src="cid:{PICTURE}@kennung">'
+                            f'<div style="background:url(cid:{PICTURE}@kennung)">Gruss</div>', subtype="html")
+    html_part = message.get_payload()[-1]
+    html_part.add_related(b"\x89PNG", maintype="image", subtype="png", cid=f"<{PICTURE}@kennung>",
+                          filename=PICTURE, disposition=disposition)
+    return message
+
+
+@pytest.mark.parametrize("disposition", ["inline", None])
+def test_signature_logo_is_removed_and_reported(tmp_path: Path, disposition, caplog):
+    message = with_signature_logo(disposition or "inline")
+    if disposition is None:  # nur ueber cid eingebunden
+        image = [p for p in message.walk() if p.get_content_maintype() == "image"][0]
+        del image["Content-Disposition"]
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+    worker = service()
+
+    assert worker.unreadable_reason(path) == ""
+    assert worker.anonymize_file(str(path), profile())[0]
+
+    written = core._BytesParser(policy=core._email_policy.default).parsebytes(path.read_bytes())
+    assert not [p for p in written.walk() if p.get_content_maintype() == "image"]
+    text = " ".join(p.get_content() for p in written.walk() if p.get_content_maintype() == "text")
+    assert "Adalwin Tarnau" in text and "Gruss" in text
+    assert "<img" not in text and "Logo" not in text
+    assert "zwetschgenbaum" not in (path.read_text(encoding="utf-8") + text).casefold()
+    assert "1 eingebettete" in caplog.text and PICTURE not in caplog.text
+
+
+def test_removed_images_are_counted_per_file_in_a_folder_run(tmp_path: Path):
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "post.eml").write_bytes(with_signature_logo().as_bytes())
+
+    result = service().anonymize_folder(str(source), profile(), PHRASE, str(tmp_path / "out"))
+
+    assert result.anonymized_files == 1 and result.removed_images == {"file-1": 1}, result.errors
+
+
+def test_attached_picture_is_still_refused(tmp_path: Path):
+    path = tmp_path / "post.eml"
+    path.write_bytes(with_signature_logo("attachment").as_bytes())
+
+    assert "Anhang" in service().unreadable_reason(path)
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+def test_picture_without_disposition_and_reference_is_refused(tmp_path: Path):
+    message = mail()
+    message.add_attachment(b"\x89PNG", maintype="image", subtype="png")
+    del message.get_payload()[-1]["Content-Disposition"]
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+def test_message_that_is_only_a_picture_is_refused(tmp_path: Path):
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content(b"\x89PNG", maintype="image", subtype="png", disposition="inline")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+BODY = "Das Bildungsamt prüft das Bild.\nBericht.png und Anna.png liegen bei, e wie immer.\n"
+HTML = "<p>Das Bildungsamt prüft das Bild.</p>{img}<p>Bericht.png, Anna.png, cid:nur-text und [cid:x] bleiben.</p>\n"
+
+
+@pytest.mark.parametrize("name", ["Bild", "e", "Bericht.png", "Anna.png"])
+def test_removing_a_picture_leaves_every_other_character(tmp_path: Path, name: str):
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content(BODY + f"[image: {name}]\n[cid:{name}@amt]\n")
+    message.add_alternative(HTML.format(img=f'<img src="cid:{name}@amt" alt="{name}">'), subtype="html")
+    message.get_payload()[1].add_related(b"\x89PNG", maintype="image", subtype="png", cid=f"<{name}@amt>",
+                                         filename=name, disposition="inline")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 1
+    plain, markup = _texts(path)
+    assert plain == BODY + "\n\n"
+    assert markup == HTML.format(img="")
+
+
+def test_data_pictures_are_removed_and_counted(tmp_path: Path):
+    style = "<style>body {{ background-image: {url}; color: red }}</style>"
+    text = "<p>Hallo, data:image/png steht hier nur als Text.</p>\n"
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content(
+        style.format(url="url('data:image/png;base64,AAAA')")
+        + '<img src="data:image/png;base64,BBBB" alt="Logo">'
+        + '<div style="background:url(data:image/gif;base64,CCCC)">x</div>'
+        + '<table background="data:image/png;base64,DDDD"></table>' + text, subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 4
+    (markup,) = _texts(path)
+    assert not any(data in markup for data in ("AAAA", "BBBB", "CCCC", "DDDD", "Logo"))
+    assert markup == (style.format(url="url()") + '<div style="background:url()">x</div>'
+                      + '<table background=""></table>' + text)
+
+
+def _texts(path: Path) -> list:
+    message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+    return [part.get_content() for part in message.walk() if part.get_content_maintype() == "text"]
+
+
+def test_a_name_candidate_never_crosses_a_tag(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(core, "detect_person_names_ner",
+                        lambda text, **kwargs: ["Ottilie Kranewitter", "Text.</p", "span>Termin"])
+    monkeypatch.setattr(core, "_confirmed_names", lambda names, text: names)
+    message = mail()
+    message.add_alternative("<p>Ottilie Kranewitter steht im <span>Text.</p>\n", subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert service().anonymize_file(str(path), profile())[0]
+    markup = _texts(path)[1]
+    assert "steht im <span>Text.</p>" in markup and "Kranewitter" not in markup, markup
+
+
+def test_only_brackets_that_belong_to_a_removed_picture_go(tmp_path: Path):
+    keep = "[image: siehe Anlage 3]\n[cid: Aktenzeichen 7]\n"
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content(keep + "[image: logo.png]\n[cid:logo@amt]\n[image: Wappen]\n")
+    message.add_alternative('<img src="cid:logo@amt" alt="Wappen">\n', subtype="html")
+    message.get_payload()[1].add_related(b"\x89PNG", maintype="image", subtype="png", cid="<logo@amt>",
+                                         filename="logo.png", disposition="inline")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 1
+    assert _texts(path)[0] == keep + "\n\n\n"
+
+
+def test_data_pictures_in_object_and_wrapped_href_are_removed(tmp_path: Path):
+    message = EmailMessage()
+    message["From"] = "stelle@amt.example"
+    message.set_content('<object data="data:image/png;base64,AAAA"></object>'
+                        '<a href="\ndata:image/png;base64,BBBB">x</a>\n', subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+
+    assert core._strip_inline_images(path) == 2
+    (markup,) = _texts(path)
+    assert "AAAA" not in markup and "BBBB" not in markup, markup
+
+
+def test_a_refused_file_has_a_reason_without_the_name(tmp_path: Path):
+    profile_ = service().create_profile("Quirin Zwetschgenbaum", "01.01.2015", weitere_namen=["Ida Reich"])
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.txt").write_text("Frau Reich kam. Sie ist reich.\n", encoding="utf-8")
+    single = service()
+
+    assert not single.anonymize_file(str(folder / "a.txt"), profile_)[0]
+    assert "gewöhnliches Wort" in single.rejection_reason and "reich" not in single.rejection_reason.casefold()
+
+    result = service().anonymize_folder(str(folder), profile_, PHRASE, output_folder=str(tmp_path / "out"))
+    assert any("gewöhnliches Wort" in error for error in result.errors), result.errors

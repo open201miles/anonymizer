@@ -254,7 +254,9 @@ These cases stay in the output; check for them by hand:
 
 Further limits:
 
-- `.eml` and `.msg` with any attachment, inline image or attached mail are refused. Processing attachments is not implemented.
+- `.eml` and `.msg` with an attachment or attached mail are refused. Processing attachments is not implemented.
+- Why a file was refused is stated as a category without the name in `rejection_reason` and, for folder runs, in `AnonymResult.errors`. A single name part that also appears in lower case as an ordinary word ("Sie ist reich") can make the file fail; this is deliberate, because addresses, links and casual mails write names in lower case too.
+- `.eml`: embedded pictures (inline or referenced by `cid`, e.g. a signature logo) are removed together with their reference, as are `data:` pictures in HTML and CSS; from the plain text only brackets naming the file, `cid` or alt text of a removed picture are dropped, the rest of the running text is left as it is. The number is logged and returned in `AnonymResult.removed_images`. A picture that carries content (a photographed letter pasted inline) is removed as well. `.msg` cannot tell embedded pictures from attachments reliably, so it is still refused.
 - Further persons (`weitere_namen`, parents): first name and surname are also replaced on their own. A part that is also an ordinary word (fixed list, e.g. Sommer, Klein, Mai, and every part of up to two letters) is replaced on its own after a form of address, a title or a known first name, and in the middle of a sentence unless an article precedes it; otherwise it stays and is counted as uncertain.
 - Entries of `weitere_namen` that match a configured official title (`titles` list) are deliberately not replaced; their number is logged and returned as `profile.skipped_officials`. A word missing from the list is replaced everywhere.
 - `own_profile` ignores the profile's own replacement values. A real name that consists only of those replacement words therefore counts as clean.
@@ -279,7 +281,7 @@ Install `en_core_web_lg` only if English documents are actually processed; on Ge
 | `.docx` | Paragraphs, tables, and package-wide OOXML text/attributes including headers/footers, comments, and document metadata |
 | `.xlsx` | Cell values, dates, and package-wide OOXML attributes including comments, sheet metadata, and chart titles |
 | `.pdf` | Text is read and written as `<name>.pdf.txt`; PDFs with attachments are refused |
-| `.eml` | Headers and text parts; mails with any attachment are refused |
+| `.eml` | Headers and text parts; embedded pictures are removed; mails with attachments are refused |
 | `.msg` | Written as `.txt` (needs `extract-msg`); mails with attachments are refused |
 | `.doc` | Limited external text extraction; safe plaintext output as `.txt` |
 
