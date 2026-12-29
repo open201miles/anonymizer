@@ -11,6 +11,7 @@ Abhängigkeiten: siehe pyproject.toml (cryptography, defusedxml; Extras docx, ex
 """
 
 import hashlib
+import html
 import itertools
 import io
 import json
@@ -257,7 +258,7 @@ TARN_NACHNAMEN = [
 ]
 
 # Tarnadressen sind bewusst KEINE echten Orte (PB-15, Zweitpruefung O2): Frueher standen hier
-# echte Orte des einer bestimmten Gegend; wohnte ein Klient dort, blieb sein Ort mit 1/6 stehen.
+# Orte aus einer Gegend: Wohnte jemand genau dort, blieb sein Wohnort mit einer Chance von 1 zu 6 stehen.
 # PLZ 00xxx gibt es in Deutschland nicht, "Tarn..." ist als Pseudonym erkennbar.
 TARN_STRASSEN = [
     "Tarnweg", "Tarnallee", "Tarnstraße", "Tarnring", "Tarnpfad", "Tarngasse",
@@ -628,8 +629,8 @@ def _generate_fake_date_same_age(real_date: str) -> Tuple[str, int]:
 
 
 # Ersatz-Telefonnummern aus dem Bereich, den die Bundesnetzagentur fuer Medienproduktionen
-# bereitstellt ("Drama Numbers", 030 23125 000-999): dauerhaft niemandem zugeteilt. Frueher echte
-# Vorwahlen des einer bestimmten Gegend mit Zufallsziffern -> konnte die Nummer einer realen Person sein.
+# bereitstellt ("Drama Numbers", 030 23125 000-999): dauerhaft niemandem zugeteilt. Zufallsziffern hinter
+# einer echten Vorwahl koennten dagegen die Nummer einer realen Person treffen.
 TARN_TELEFON = [f"030/23125{i:03d}" for i in range(1000)]
 
 
@@ -700,9 +701,9 @@ def _add_institution(mappings: Dict[str, Dict[str, str]], institution: str) -> N
 
 
 # Beugungsendungen hinter Namen und Orten: Genitiv/Plural (-s, -es, -n, -en, -ns), weibliche Form
-# (-in, -innen), Herkunft (-er, -ern, -ers: "Freiburger", -erin: "Freiburgerin"), Ableitung (-sche: "die
-# Berghofersche Villa", R7-F3). Gross/klein egal ("MUELLERS"). Komposita ("Berghoferhaus") ersetzt die
-# Ersetzung bewusst nicht ("Kleinkind" bei Familie Klein); die Sperre faengt sie als Wortanfang.
+# (-in, -innen), Herkunft (-er, -ern, -ers: "Tarnorter", -erin: "Tarnorterin"), Ableitung (-sche: "die
+# Tarnhofersche Villa", R7-F3). Gross/klein egal ("TARNHOFERS"). Komposita ("Tarnhoferhaus") ersetzt die
+# Ersetzung bewusst nicht ("Tarnaue" bei Familie Tarnau); die Sperre faengt sie als Wortanfang.
 INFLECTION_SUFFIX = r"(?i:erinnen|erin|innen|ern|ers|es|en|er|in|ns|s|n|sche[nmrs]?)"
 
 _UMLAUT_AE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
@@ -792,8 +793,8 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str) -> Tuple[str
 # RegEx-Patterns fuer automatische Erkennung
 # ═══════════════════════════════════════════════════════════════
 
-# Telefonnummern (deutsch): 07761/123456, +49 7761 123456, 0049-7761-123456, 0761 12345678,
-# 07627-92 44 123 (Rufnummernblock durch Leerzeichen gruppiert), +49 (0)761 1234567, (0761) 1234567 (R7-F2)
+# Telefonnummern (deutsch): 069/90009123, +49 69 90009123, 0049-69-90009123, 069 90009123,
+# 069-90 00 91 23 (Rufnummernblock durch Leerzeichen gruppiert), +49 (0)69 90009123, (069) 90009123 (R7-F2)
 PHONE_PATTERN = re.compile(
     r'(?<!\w)(?:'
     r'(?:\+49|0049)(?:[ \t]*/[ \t]*|[ \t\-/]{1,3})\d{2,4}(?:(?:[ \t]*/[ \t]*|[ \t\-/]{0,3})\d{2,4}){1,3}|'
@@ -1790,7 +1791,7 @@ def ner_ready() -> Tuple[bool, str]:
 
 
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
-                            fail_on_ambiguous: bool = False) -> List[str]:
+                            fail_on_ambiguous: bool = False, rejected: Optional[set] = None) -> List[str]:
     """
     Erkennt Personennamen im Text via spaCy-NER (DE+EN kombiniert).
 
@@ -1803,6 +1804,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
         text: Zu scannender Text
         whitelist: Namen, die trotz Erkennung NICHT zurueckgegeben werden
                    (z.B. Therapeut/Amtspersonen)
+        rejected: nimmt Treffer auf, die eine Heuristik verwirft (fuer die Prueffliste)
 
     Returns:
         Sortierte Liste eindeutiger erkannter Personennamen
@@ -1814,6 +1816,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
     wl_lower = {w.lower() for w in whitelist_values}
     # Anrede+Name unabhaengig von spaCy (fail-closed auch ohne NER-Modelle)
     found = _detect_titled_names(text, whitelist_values)
+    rejected = set() if rejected is None else rejected
     if not SPACY_AVAILABLE:
         return sorted(found)
 
@@ -1844,6 +1847,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                 if (not _looks_like_person_name(name)
                         or _is_common_german_word(name, chunk)
                         or _is_non_person_ner_candidate(name, chunk)):
+                    rejected.add(name)
                     continue
                 # Wortgrenzen-Check: folgt direkt (ohne Trennzeichen) ein
                 # Kleinbuchstabe, ist die Entitaet nur der ANFANG eines
@@ -1852,6 +1856,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                 # heiten") -- Ersetzung wuerde ein Wortfragment hinterlassen.
                 next_char = chunk[ent.end_char:ent.end_char + 1]
                 if next_char and next_char.isalpha() and next_char.islower():
+                    rejected.add(name)
                     continue
                 chunk_names.add(name)
 
@@ -1864,6 +1869,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                     f"generisches Referenzmaterial statt Klientendaten, Abschnitt wird "
                     f"NICHT automatisch anonymisiert (Korruptionsrisiko)."
                 )
+                rejected.update(chunk_names)
                 continue
             found.update(chunk_names)
 
@@ -2234,7 +2240,7 @@ def _extract_ooxml_package_text(path: Path) -> str:
         for info in infos:
             if _LAYOUT_PART.search(info.filename):
                 continue
-            if info.filename.casefold().endswith((".xml", ".rels")) and not info.filename.startswith(_BODY_PARTS):
+            if info.filename.casefold().endswith((".xml", ".rels", ".vml")) and not info.filename.startswith(_BODY_PARTS):
                 extracted = _extract_xml_payload_text(archive.read(info))
                 extracted = _TECHNICAL_VALUE.sub("", extracted)
                 if extracted:
@@ -2293,7 +2299,11 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
             for info in source.infolist():
                 data = source.read(info)
                 lower_name = info.filename.casefold()
-                if lower_name.endswith((".xml", ".rels")) and not info.filename.startswith(_BODY_PARTS):
+                if lower_name.startswith("docprops/thumbnail"):
+                    continue  # Bild der ersten Seite, niemand kann es pruefen
+                if info.filename == "_rels/.rels":
+                    data = re.sub(rb'<Relationship [^>]*Target="/?docProps/thumbnail[^>]*/>', b"", data)
+                if lower_name.endswith((".xml", ".rels", ".vml")) and not info.filename.startswith(_BODY_PARTS):
                     data, occurrences = _rewrite_xml_payload(data, replacements)
                     count += occurrences
                 target.writestr(info, data)
@@ -2592,6 +2602,58 @@ def eml_date(value) -> str:
     return moment.strftime("%d.%m.%Y %H:%M") if moment else str(value)
 
 
+_EML_KEPT_HEADERS = frozenset(_EML_SENSITIVE_HEADERS) | {
+    "date", "mime-version", "content-type", "content-transfer-encoding", "content-disposition"}
+_EML_CONTAINERS = ("multipart/mixed", "multipart/alternative", "multipart/related")
+
+
+def _html_readings(markup: str) -> List[str]:
+    """Der sichtbare Text eines HTML-Teils, mit und ohne Wortgrenze an den Tags."""
+    return [html.unescape(re.sub(r"<[^>]+>", gap, markup)) for gap in ("", " ")]
+
+
+def _unread_content_reason(path: Path) -> str:
+    """Grund, falls die Datei Teile enthaelt, die weder gelesen noch ersetzt werden; sonst ""."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".eml":
+            message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
+            for part in message.walk():
+                if part.get_content_type() in _EML_CONTAINERS and part.is_multipart():
+                    continue
+                if (part.get_content_type() not in ("text/plain", "text/html")
+                        or part.get_content_disposition() == "attachment" or part.get_filename() is not None):
+                    return ("E-Mail mit Anhang, eingebettetem Bild oder angehängter Mail; "
+                            "Anhänge werden noch nicht verarbeitet")
+                part.get_content()
+        elif suffix == ".msg" and MSG_AVAILABLE:
+            message = extract_msg.openMsg(str(path))
+            try:
+                if getattr(message, "attachments", None):
+                    return "E-Mail mit Anhang; Anhänge werden noch nicht verarbeitet"
+            finally:
+                message.close()
+        elif suffix == ".pdf" and PYPDF_AVAILABLE:
+            with path.open("rb") as handle:
+                reader = PdfReader(handle)
+                annotations = (ref.get_object() for page in reader.pages for ref in page.get("/Annots") or [])
+                if reader.attachments or any(a.get("/Subtype") == "/FileAttachment" for a in annotations):
+                    return "PDF mit Anhang; Anhänge werden noch nicht verarbeitet"
+        elif suffix in (".docx", ".xlsx"):
+            for info in _validate_archive(path):
+                name = info.filename.casefold()
+                # Medien und Einbettungen prueft _has_unverified_package_content, Vorschaubilder werden entfernt.
+                if (info.is_dir() or name.endswith((".xml", ".rels", ".vml", "vbaproject.bin", ".ole"))
+                        or info.filename.startswith(_UNVERIFIED_PACKAGE_PREFIXES)
+                        or name.startswith("docprops/thumbnail") or "/fonts/" in name
+                        or (suffix == ".xlsx" and "/printersettings/" in name)):
+                    continue
+                return "enthält einen Teil, der nicht gelesen wird, z. B. eine eingebettete Datei"
+    except Exception:
+        return "nicht prüfbar, ob die Datei ungelesene Teile enthält"
+    return ""
+
+
 def _extract_eml_text(filepath: str) -> str:
     """
     Extrahiert Kopfzeilen + Textkoerper aus einer .eml-Datei.
@@ -2622,6 +2684,8 @@ def _extract_eml_text(filepath: str) -> str:
                 continue
             if isinstance(payload, str):
                 lines.append(payload)
+                if part.get_content_subtype() == "html":
+                    lines.append(_html_readings(payload)[1])
 
     return "\n".join(lines)
 
@@ -2987,7 +3051,7 @@ def _docx_paragraph_text(paragraph) -> str:
     return "".join(pieces)
 
 
-# Silbentrennung am Zeilenende ("Wend-/linger"), nicht "Eltern-/und Kindgespräch" oder "Hilfeplan-/Gespräch".
+# Silbentrennung am Zeilenende ("Tarn-/hofer"), nicht "Eltern-/und Kindgespräch" oder "Hilfeplan-/Gespräch".
 _LINE_END_HYPHEN = re.compile(r"(?<=[a-zäöüß])[-\u00ad] ?\n(?=[a-zäöüß])(?!(?:und|oder|bzw|sowie|bis)\b)")
 
 
@@ -3029,7 +3093,7 @@ def _load_workbook(path: Path):
 
 def _numeric_phones(sheet) -> Dict[str, str]:
     """
-    {"B2": "0746112345"}: Telefonnummern, die Excel als Zahl 746112345 gespeichert hat.
+    {"B2": "06990009123"}: Telefonnummern, die Excel als Zahl 6990009123 gespeichert hat.
 
     Unter neun Ziffern ist unklar, ob vorn eine Null fehlt: Die Zahl bleibt, wie Excel sie zeigt.
     Unter sechs Ziffern ist es eher eine Dauer oder ein Jahr.
@@ -3062,7 +3126,7 @@ def _numeric_phones(sheet) -> Dict[str, str]:
 
 def _phone_cores(digits: str) -> set[str]:
     """
-    Kernziffern einer Telefonnummer: 07461 12345, 0049 7461 12345, +49 (0) 7461 12345 und 746112345 ergeben 746112345.
+    Kernziffern einer Telefonnummer: 069 90009123, 0049 6990009123, +49 (0) 69 90009123 und 6990009123 ergeben 6990009123.
 
     Mit und ohne „49“ vorn, weil auch eine Vorwahl wie 0491 so beginnt. Zu viel maskieren ist hier die sichere Seite.
     """
@@ -3085,7 +3149,7 @@ def _phone_cover(value, phone_index: dict[str, str]) -> str | None:
     """
     Ersatz für eine Zelle, deren Ziffern eine bekannte Telefonnummer sind.
 
-    Excel zeigt 07461 12345 als 746112345 und +49 176 ... als 49176...: Null, Plus und Leerzeichen fehlen.
+    Excel zeigt 069 90009123 als 6990009123 und +49 69 ... als 4969...: Null, Plus und Leerzeichen fehlen.
     Als Text steht die Nummer oft ohne Leerzeichen da, die der Schlüssel hat.
     """
     if isinstance(value, str):
@@ -3102,9 +3166,9 @@ def _phone_cover(value, phone_index: dict[str, str]) -> str | None:
 
 def _phone_cover_text(text: str, phone_index: dict[str, str]) -> str:
     """
-    Text einer Zelle mit bekannten Telefonnummern ersetzt, auch mehreren ("746112345 / 0176 12345678").
+    Text einer Zelle mit bekannten Telefonnummern ersetzt, auch mehreren ("6990009123 / 0171 3920012").
 
-    Ein Schrägstrich ohne Leerzeichen gehört zur Nummer (07461/12345), deshalb erst die ganze Zelle prüfen.
+    Ein Schrägstrich ohne Leerzeichen gehört zur Nummer (069/90009123), deshalb erst die ganze Zelle prüfen.
     """
     whole = _phone_cover(text, phone_index)
     if whole:
@@ -3176,6 +3240,8 @@ class DocumentAnonymizer:
 
         Returns:
             Dict mit Listen: {"phones": [...], "emails": [...], "addresses": [...], "institutions": [...]}
+            "ner_review_only" nennt erkannte, aber verworfene Namen; sie werden NICHT ersetzt und
+            gehoeren von Hand geprueft.
         """
         found = {
             "phones": [],
@@ -3185,6 +3251,7 @@ class DocumentAnonymizer:
             "institutions": [],
             "table_row_names": [],
             "ner_person_names": [],
+            "ner_review_only": [],
             "person_dates": [],
             "ages": [],
             "genetics": [],
@@ -3249,17 +3316,24 @@ class DocumentAnonymizer:
         # fuer unbekannte Drittpersonen; faengt auch Namen und Schreibvarianten,
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
-        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner):
+        rejected: set = set()
+        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
+                                                rejected=rejected):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
                     or _is_common_german_word(name, text)
                     or _is_non_person_ner_candidate(name, text)):
+                if name and not _is_fully_whitelisted(raw_name, allowed):
+                    rejected.add(name)
                 continue
             _append_unique(ner_names, name)
         if confirm_names:
-            ner_names = _confirmed_names(ner_names, text)
+            confirmed = _confirmed_names(ner_names, text)
+            rejected.update(set(ner_names) - set(confirmed))
+            ner_names = confirmed
         found["ner_person_names"] = ner_names
+        found["ner_review_only"] = sorted(rejected - set(ner_names))
         found["emails"] = _find_sensitive_emails(text, [*ner_names, *found["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms or [], found), trusted_names=known_names or [])
 
@@ -3321,6 +3395,8 @@ class DocumentAnonymizer:
     ) -> List[str]:
         terms = []
         for field_name, values in scanned_data.items():
+            if field_name == "ner_review_only":
+                continue
             for value in values or []:
                 candidate = value.strip()
                 if field_name in ("ner_person_names", "table_row_names"):
@@ -3445,7 +3521,7 @@ class DocumentAnonymizer:
             real_name: Echter Name des Klienten (z.B. "Max Mustermann")
             geburtsdatum: Echtes Geburtsdatum (dd.mm.yyyy)
             weitere_namen: Weitere zu ersetzende Namen (Aerzte, Angehoerige)
-            weitere_daten: Weitere Daten {"adresse": "Musterstr. 5", "telefon": "07761/123"}
+            weitere_daten: Weitere Daten {"adresse": "Musterstr. 5", "telefon": "069/90009123"}
             whitelist: Namen die NICHT anonymisiert werden (z.B. Sachbearbeiter vom Amt)
             scanned_data: Automatisch erkannte Daten aus scan_text_for_sensitive_data()
                           {"phones": [...], "emails": [...], "addresses": [...]}
@@ -3574,7 +3650,7 @@ class DocumentAnonymizer:
     def unreadable_reason(self, filepath) -> str:
         try:
             self.extract_text_from_file_strict(str(filepath))
-            return ""
+            return _unread_content_reason(Path(filepath))
         except Exception as exc:
             detail = f"{exc} {exc.__cause__ or ''}"
         for marker, reason in (
@@ -3733,6 +3809,7 @@ class DocumentAnonymizer:
             "institutions": [],
             "table_row_names": [],
             "ner_person_names": [],
+            "ner_review_only": [],
             "person_dates": [],
             "ages": [],
             "genetics": [],
@@ -3778,6 +3855,9 @@ class DocumentAnonymizer:
         combined["emails"] = _find_sensitive_emails(" ".join(email_candidates),
             [*combined["ner_person_names"], *combined["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms, combined), trusted_names=known_names)
+        # Was eine andere Datei sicher als Namen erkennt, muss nicht mehr geprueft werden.
+        combined["ner_review_only"] = [name for name in combined["ner_review_only"]
+                                       if name not in combined["ner_person_names"]]
         return combined
 
     def anonymize_file(self, filepath: str, profile: AnonymProfile) -> Tuple[bool, int]:
@@ -3815,6 +3895,10 @@ class DocumentAnonymizer:
         try:
             source = _validate_regular_input(source)
         except (OSError, ValueError):
+            return False, 0, None
+        reason = _unread_content_reason(source)
+        if reason:
+            print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             return False, 0, None
         return self._on_copy(source, profile, self._anonymize_work_copy)
 
@@ -4279,6 +4363,10 @@ class DocumentAnonymizer:
 
         # 2) Textkoerper + Anlage-DATEINAMEN (Anlagen-Inhalte bleiben unberuehrt)
         for part in msg.walk():
+            # Was niemand liest (Received, X-..., Vor- und Nachspann), geht nicht mit hinaus.
+            for name in {key for key in part.keys() if key.lower() not in _EML_KEPT_HEADERS}:
+                del part[name]
+            part.preamble = part.epilogue = None
             fn = part.get_filename()
             if fn:
                 # Dateinamen-Ersetzung inkl. Unterstrich-/Zusammenschreib-Varianten
@@ -4299,11 +4387,17 @@ class DocumentAnonymizer:
                 if not isinstance(payload, str):
                     continue
                 new_payload, n = _apply_replacements(payload, sorted_replacements)
+                if part.get_content_subtype() == "html" and any(
+                        _residual_originals(reading, sorted_replacements)
+                        for reading in _html_readings(new_payload)):
+                    path.unlink(missing_ok=True)  # Name steht kodiert oder durch Tags geteilt im HTML
+                    return False, 0
                 if n:
                     try:
                         part.set_content(new_payload, subtype=part.get_content_subtype())
                     except Exception:
-                        continue
+                        path.unlink(missing_ok=True)
+                        return False, 0
                     count += n
 
         try:
@@ -4388,7 +4482,7 @@ class DocumentAnonymizer:
                         cell.value = phones[cell.coordinate]
                     if cell.value and isinstance(cell.value, str):
                         new_value, occurrences = _apply_replacements(cell.value, sorted_replacements)
-                        # Auch nach dem Ersetzen: In "07461 12345 / 746112345" trifft der Schlüssel nur die erste
+                        # Auch nach dem Ersetzen: In "069 90009123 / 6990009123" trifft der Schlüssel nur die erste
                         # Nummer. Der Index kennt nur echte Nummern, Ersatzwerte trifft er nicht.
                         covered = _phone_cover_text(new_value, phone_index)
                         count += occurrences + (covered != new_value)
@@ -4517,7 +4611,7 @@ class DocumentAnonymizer:
         for match in OCR_EMAIL_PATTERN.finditer(text) if "@" in text else ():
             if re.search(r"\s", match.group("email")):
                 hard_matches.append((match.group("email"), "ocr_email"))
-        # "030 1234567 / 0171 7654321" aus zwei Ersatznummern liest PHONE_PATTERN als eine unbekannte Nummer.
+        # "030 23125001 / 0171 3920002" aus zwei Ersatznummern liest PHONE_PATTERN als eine unbekannte Nummer.
         # Ersatznummern sind geprüfte Ausgaben; ohne Ziffer davor oder danach, damit keine echte Nummer mitverschwindet.
         phone_text = text
         fakes = (value for value in profile.mappings.get("phones", {}).values()
@@ -4579,7 +4673,7 @@ class DocumentAnonymizer:
     def _convert_pdf_to_txt(self, path: Path, profile: AnonymProfile) -> Tuple[bool, int, Optional[Path]]:
         """PDF -> <name>.pdf.txt mit Tarnnamen, wie bei .doc und .msg.
 
-        Geschwärzt stand im Prompt "Frau  berichtete", von "Wend-/linger" blieb "linger" stehen, und Stempel,
+        Geschwärzt stand im Prompt "Frau  berichtete", von "Tarn-/hofer" blieb "hofer" stehen, und Stempel,
         Anmerkungen und Dokumenteigenschaften behielten den Klartext.
         """
         text, count = _apply_replacements(

@@ -218,9 +218,8 @@ sequenceDiagram
 - Keyfiles are authenticated and encrypted with Fernet; the key is derived via PBKDF2-HMAC-SHA256 (480,000 iterations) from a passphrase. Storage and ENV overrides within known cloud synchronization paths are actively rejected.
 - Deanonymized plaintext folders must not be written to known cloud sync paths.
 - Automatic person name recognition operates fail-closed by default: if spaCy or configured language models are missing, the scan terminates. A reduced mode must be explicitly opted into with `require_ner=False`.
-- The NER name detection structurally validates identified PER spans via Part-of-Speech (`POS`): capitalization in German is **not** an indicator of personal names (every noun is capitalized), so only tokens tagged as proper nouns (`PROPN`) are retained. Overly broad spans are trimmed to their maximum contiguous name subsequence rather than entirely discarded.
-- **Anchor Principle:** Multi-word NER matches (≥2 tokens, e.g. Firstname + Lastname) are considered sufficiently verified. Single-word matches are replaced only if an anchor is present: a known first name (lexicon) OR an immediately preceding honorific/title token ("Dr.", "Prof.", "Frau", "Herr"). Without an anchor, no destructive replacement occurs — the finding is routed to `ner_review_only` for human inspection.
-- **Model-Version-Robust Surface Hardening:** Candidates are surface-hardened independently of POS/lemma models: preposition-article contractions ("Beim", "Zum") are rejected, administrative vocabulary is filtered via prefix matching, and a dictionary check protects common words that would otherwise start a new subsequence.
+- Name detection combines spaCy NER, forms of address and a first-name list. By default (`confirm_names=True`) only names confirmed by the German model, the list or a form of address are replaced.
+- **Review list:** Names that were recognised but rejected are returned in `ner_review_only`. They are not replaced; check them by hand. A review entry is not a residue finding.
 - Embedded media (`word/media`, `xl/media`) in DOCX/XLSX halts publication by default (no OCR guarantee). An optional trusted reference template (`trusted_template_path`) allows specific media entries whose SHA-256 hash matches the template byte-for-byte.
 - PDFs are written as text; the original layout cannot be restored from it.
 
@@ -233,9 +232,9 @@ sequenceDiagram
 | `INV-LOCAL-01` | Zero Network Egress | The engine performs zero outgoing network requests or cloud telemetry; all scans and transformations are 100% offline. |
 | `INV-LOCAL-02` | Fail-Closed Contract | Any unexpected file format, parser failure, or symbolic link immediately halts publication before disk commit. |
 | `INV-LOCAL-03` | Authenticated Encryption | Keyfiles are Fernet-encrypted via PBKDF2-HMAC-SHA256; storage inside cloud sync directories is actively blocked. |
-| `INV-LOCAL-04` | Structural POS Filtering | spaCy PER spans require `POS == PROPN` filtering to prevent common German nouns from being erroneously redacted. |
-| `INV-LOCAL-05` | Anchor Verification | Single-word candidate names strictly require an anchor (title or lexicon entry); otherwise routed to `ner_review_only`. |
-| `INV-LOCAL-06` | Surface Hardening | German contractions ("Beim", "Zum") and administrative terms are filtered via prefix matching independently of model versions. |
+| `INV-LOCAL-04` | Name Confirmation | Replaced names are confirmed by the German model, the first-name list or a form of address (`confirm_names=True`). |
+| `INV-LOCAL-05` | Review List | Recognised but rejected names are listed in `ner_review_only`. |
+| `INV-LOCAL-06` | No Unread Content | Mail attachments, PDF attachments and unread parts of office files are refused. |
 | `INV-LOCAL-07` | Trusted Template SHA-256 | Embedded media in office files passes publication only upon byte-identical SHA-256 hash matching against a trusted template. |
 | `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF appears neither in code nor in dependencies. |
 | `INV-LOCAL-09` | GDPR Art. 4(5) Parity | Architected as pseudonymization with authorized re-identification capabilities, not destructive irreversible destruction. |
@@ -243,14 +242,30 @@ sequenceDiagram
 
 ---
 
+## Known Limits
+
+These cases stay in the output; check for them by hand:
+
+1. A web address written with spaces between the letters.
+2. A relative's wedding date in some sentence constructions.
+3. The karyotype `47,XXY`.
+4. Some diseases in a family history line.
+5. "First name von Surname" in a contact line.
+
+Further limits:
+
+- `.eml` and `.msg` with any attachment, inline image or attached mail are refused. Processing attachments is not implemented.
+- `own_profile` ignores the profile's own replacement values. A real name that consists only of those replacement words therefore counts as clean.
+- `allow_unverified_media=True` is an explicit opt-out: images, embedded objects and macros in office files are then published unread.
+
+---
+
 ## Model Version Sensitivity
 
-Automatic person name detection relies on installed spaCy models — tested and recommended is `de_core_news_lg` **3.8.0** (spaCy **3.8.14**). Different model versions may yield different POS tags and lemmatizations.
+Automatic person name detection relies on installed spaCy models — tested and recommended is `de_core_news_lg` **3.8.0** (spaCy **3.8.14**). Different model versions may find different names.
 
-**Important Operational Notice (RUN5 Finding):**
-If the English `en_core_web_lg` model is also installed, it may erroneously tag German running text as `PERSON` — with lemmatization behaviors divergent from German linguistic rules (e.g. retaining capitalization on substantivized prepositions). Pure POS/lemma filtering does not reliably intercept this cross-model pattern. Therefore, version 0.3.1 incorporates model-independent surface hardening (contraction filters, prefix matching, German vocabulary checks).
+Install `en_core_web_lg` only if English documents are actually processed; on German running text it reports words as persons.
 
-Production recommendation: Install `en_core_web_lg` only if English documents are actually processed. For pure German document repositories, `de_core_news_lg` alone is sufficient and avoids cross-contamination.
 
 ---
 
@@ -261,7 +276,9 @@ Production recommendation: Install `en_core_web_lg` only if English documents ar
 | `.txt`, `.md` | Word-boundary safe replacement of names, addresses, and entities |
 | `.docx` | Paragraphs, tables, and package-wide OOXML text/attributes including headers/footers, comments, and document metadata |
 | `.xlsx` | Cell values, dates, and package-wide OOXML attributes including comments, sheet metadata, and chart titles |
-| `.pdf` | Text is read and written as `<name>.pdf.txt` |
+| `.pdf` | Text is read and written as `<name>.pdf.txt`; PDFs with attachments are refused |
+| `.eml` | Headers and text parts; mails with any attachment are refused |
+| `.msg` | Written as `.txt` (needs `extract-msg`); mails with attachments are refused |
 | `.doc` | Limited external text extraction; safe plaintext output as `.txt` |
 
 ### PDF: text output
