@@ -7,7 +7,7 @@ from typing import Dict, Iterable, List, Tuple
 from .core import (
     DEUTSCHE_VORNAMEN_M, DEUTSCHE_VORNAMEN_W, AnonymProfile, _date_variant_pairs, _detect_gender,
     _generate_fake_address, _generate_fake_date_same_age, _generate_relative_tarnname, _generate_tarnname,
-    _is_fully_whitelisted, map_extra_name_words, normalize_date, split_full_name, surname_forms,
+    _is_fully_whitelisted, _is_word_name, add_person_parts, map_extra_name_words, normalize_date, split_full_name, surname_forms,
 )
 
 _MANUAL_TITLES = ("Frau", "Herr", "Dr.", "Prof.", "Frau Dr.", "Herr Dr.", "Frau Prof.", "Herr Prof.")
@@ -128,6 +128,7 @@ def create_family_profile(client_name: str, geburtsdatum: str = "", *, parent_na
         for real, fake in _date_variant_pairs(geburtsdatum, fake_date):
             mappings["dates"].setdefault(real, fake)
 
+    own_keys = set(names)
     for parent in parent_names:
         parent = parent.strip()
         if not parent or parent in wl:
@@ -136,14 +137,10 @@ def create_family_profile(client_name: str, geburtsdatum: str = "", *, parent_na
         fake_parent = _generate_relative_tarnname(parent, names, gender=_detect_gender(first),
                                                   original_vorname=first, excluded_name_parts=excluded)
         put("names", parent, fake_parent)
-        fake_parts = fake_parent.split()
-        if len(parent.split()) >= 2 and len(fake_parts) >= 2:
-            given, surname = split_full_name(parent)
-            extra.extend([*given[1:], *surname[:-1]])
-            put("names", given[0], fake_parts[0])
-            for word in surname_forms(surname):
-                put("names", word, fake_parts[-1])
+        extra.extend(add_person_parts(names, parent, fake_parent, wl))
     map_extra_name_words(names, extra, excluded)
+    word_names = sorted(word for word in set(names) - own_keys - set(parent_names)
+                        if _is_word_name(word))
 
     if client_address and client_address not in wl:
         fake_address = _generate_fake_address()
@@ -162,6 +159,7 @@ def create_family_profile(client_name: str, geburtsdatum: str = "", *, parent_na
 
     identity = {key for category in ("names", "dates", "addresses", "misc") for key in mappings[category]}
     return AnonymProfile(
+        word_names=word_names,
         client_id=f"K_{secrets.token_hex(3).upper()}", tarnname=tarnname, fake_geburtsdatum=fake_date,
         mappings=mappings, created=datetime.now().isoformat(), whitelist=sorted(wl),
         identity_terms=sorted(t for t in identity if t.strip() and not _is_fully_whitelisted(t, wl)),

@@ -256,6 +256,8 @@ Further limits:
 
 - `.eml` and `.msg` with an attachment or attached mail are refused. Processing attachments is not implemented.
 - `.eml`: embedded pictures (inline or referenced by `cid`, e.g. a signature logo) are removed together with their reference, as are `data:` pictures in HTML and CSS; the running text is left as it is. The number is logged and returned in `AnonymResult.removed_images`. A picture that carries content (a photographed letter pasted inline) is removed as well. `.msg` cannot tell embedded pictures from attachments reliably, so it is still refused.
+- Further persons (`weitere_namen`, parents): first name and surname are also replaced on their own. A part that is also an ordinary word (fixed list, e.g. Sommer, Klein, Mai, and every part of up to two letters) is replaced on its own after a form of address, a title or a known first name, and in the middle of a sentence unless an article precedes it; otherwise it stays and is counted as uncertain.
+- Entries of `weitere_namen` that match a configured official title (`titles` list) are deliberately not replaced; their number is logged and returned as `profile.skipped_officials`. A word missing from the list is replaced everywhere.
 - `own_profile` ignores the profile's own replacement values. A real name that consists only of those replacement words therefore counts as clean.
 - `allow_unverified_media=True` is an explicit opt-out: images, embedded objects and macros in office files are then published unread.
 

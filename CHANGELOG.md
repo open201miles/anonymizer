@@ -4,6 +4,7 @@
 
 ### Behoben
 - `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS. Der Fließtext bleibt Zeichen für Zeichen erhalten.
+- Von weiteren Personen wird jeder Namensbestandteil erkannt (auch allein, im Genitiv, bei Doppelnamen); Namen, die auch normale Wörter sind, nur als Name. Ein zusammengeschriebener voller Name in einem Link lässt die Datei scheitern. Titelketten („Frau Dr. med.“, „Dipl.-Psych.“) werden erkannt und nie als Name ersetzt; Nachnamen bis zwei Buchstaben gelten als wortgleich. Von der Titel-Ausnahme übersprungene Einträge werden gezählt gemeldet. Kleingeschrieben ist ein solcher Name das gewöhnliche Wort: Die Datei scheitert daran nicht, auch nicht in entkodierten Fassungen und Links; dort zählt der volle Name.
 - `.eml`/`.msg` mit Anhang, PDF mit Anhang und Office-Dateien mit ungelesenen Teilen werden abgelehnt, statt als Erfolg zu gelten. Vorschaubilder werden entfernt.
 - `.eml`: Ungelesene Kopfzeilen sowie Vor- und Nachspann werden entfernt; ein im HTML kodierter Name lässt die Datei scheitern.
 - Verworfene Namen erscheinen wieder in der Prüfliste `ner_review_only`. `anonymize_file`/`anonymize_folder` melden ihre Anzahl (Log-Warnung, `AnonymResult.review_names`). Kodierte Namen in Verweisen lassen die Datei scheitern.

@@ -255,6 +255,8 @@ Weitere Grenzen:
 
 - `.eml` und `.msg` mit Anhang oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
 - `.eml`: Eingebettete Bilder (inline oder per `cid` eingebunden, z. B. ein Logo in der Signatur) werden samt Verweis entfernt, ebenso `data:`-Bilder in HTML und CSS; der Fließtext bleibt unverändert. Die Anzahl steht im Protokoll und in `AnonymResult.removed_images`. Auch ein Bild mit Inhalt (ein inline eingefügtes, abfotografiertes Schreiben) wird entfernt. Bei `.msg` lassen sich eingebettete Bilder nicht sicher von Anhängen unterscheiden, deshalb wird weiter abgelehnt.
+- Weitere Personen (`weitere_namen`, Eltern): Vor- und Nachname werden auch allein ersetzt. Ein Bestandteil, der zugleich ein gewöhnliches Wort ist (feste Liste, z. B. Sommer, Klein, Mai), wird allein nach einer Anrede, einem Titel oder einem bekannten Vornamen ersetzt, mitten im Satz auch ohne diese, sofern kein Artikel davorsteht; sonst bleibt er stehen und zählt als unsicher. Bestandteile mit höchstens zwei Buchstaben gelten ebenso.
+- Einträge aus `weitere_namen`, die zu einem eingestellten Amtstitel passen (Liste `titles`), werden absichtlich nicht ersetzt; ihre Anzahl steht im Protokoll und in `profile.skipped_officials`. Ein Wort, das in der Liste fehlt, wird überall ersetzt.
 - `own_profile` übergeht die Ersatzwerte des Profils. Ein echter Name, der nur aus diesen Ersatzwörtern besteht, gilt deshalb als sauber.
 - `allow_unverified_media=True` ist eine ausdrückliche Ausnahme: Bilder, eingebettete Objekte und Makros in Office-Dateien werden dann ungelesen veröffentlicht.
 
