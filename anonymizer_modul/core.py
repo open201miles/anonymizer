@@ -125,6 +125,7 @@ class AnonymProfile:
     # erhaelt und spaetere Anonymisierungen mit demselben Schluessel
     # konsistent bleiben.
     whitelist: List[str] = field(default_factory=list)
+    word_names: List[str] = field(default_factory=list)  # wortgleiche Teilnamen, nur als Name ersetzen
     identity_terms: List[str] = field(default_factory=list)
 
     def validate_reverse_mapping(self) -> None:
@@ -596,6 +597,46 @@ def map_extra_name_words(names: Dict[str, str], words: Iterable[str], excluded_n
         names.setdefault(word.upper(), fake.upper())
 
 
+def add_person_parts(names: Dict[str, str], name: str, fake: str, skip: Iterable[str] = ()) -> List[str]:
+    """Vor- und Nachname einer weiteren Person einzeln zuordnen.
+
+    Liefert die uebrigen Bestandteile (weitere Vornamen, vordere Nachnamensteile, Haelften von Doppelnamen),
+    die ueber map_extra_name_words einen eigenen Tarnnamen bekommen.
+    """
+    words = name.split()
+    tarn = fake.split()
+    if len(words) < 2 or len(tarn) < 2:
+        return []
+    given, surname = split_full_name(name)
+    if given[0].casefold() in NAME_PARTICLES:  # "von Kranewitter": kein Vorname
+        given, surname = [], words
+    # "von Kranewitter" behaelt seinen Zusatz, sonst kaeme "Kranewitter" allein als "von Kranewitter" zurueck.
+    forms = [(w, " ".join([*w.split()[:-1], tarn[-1]])) for w in surname_forms(surname)]
+    for word, part in [*((w, tarn[0]) for w in given[:1]), *forms]:
+        if word not in skip:
+            names.setdefault(word, part)
+            names.setdefault(word.upper(), part.upper())
+    halves = [half for word in words if "-" in word for half in word.split("-") if len(half) > 1]
+    return [word for word in (*given[1:], *surname[:-1], *halves) if word not in skip]
+
+
+# Namen, die auch gewoehnliche Woerter sind. ponytail: feste Liste; fehlt ein Wort, wird der Name ueberall ersetzt.
+_WORD_NAMES = frozenset("""alt april august bach berg braun busch ernst fest fischer frank frei freitag frieden froh
+    frühling fuchs gross groß gut hahn herbst horn jung juni juli kaiser klein koch könig kraft kurz lang liebe
+    mai mann may montag roth sauer schwarz sommer sonne sonntag stark stein stern vogel weiss weiß winter wolf""".split())
+_PERSON_TITLES = frozenset({"frau", "herr", "herrn", "fr.", "hr.", "dr.", "prof.", "familie", "fam."})
+
+
+class _WordName(str):
+    """Suchbegriff, der nur dort als Name zaehlt, wo eine Anrede oder ein Vorname davorsteht."""
+
+
+def _names_a_person(match: "re.Match") -> bool:
+    previous = re.search(r"([^\W\d_]+\.?)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
+    title = previous.group(1) if previous else ""
+    return title.casefold() in _PERSON_TITLES or title in DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+
+
 def _generate_relative_tarnname(name: str, names: Dict[str, str], **options) -> str:
     """Tarnname fuer eine weitere Person des Falls. ``names``: echte -> Tarnnamen, die schon vergeben sind.
 
@@ -781,6 +822,8 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str) -> Tuple[str
 
     def replace(match):
         nonlocal count
+        if isinstance(old, _WordName) and not _names_a_person(match):
+            return match.group(0)
         if any(start <= match.start() and match.end() <= end for start, end in email_spans):
             return match.group(0)
         count += 1
@@ -2437,6 +2480,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
         "fake_geburtsdatum": profile.fake_geburtsdatum,
         "mappings": profile.mappings,
         "created": profile.created or datetime.now().isoformat(),
+        "word_names": profile.word_names,
         "whitelist": profile.whitelist or []
     }
     plaintext = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
@@ -2531,6 +2575,7 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
         created=data.get("created", ""),
         version=data.get("version", 1),
         whitelist=data.get("whitelist", []),
+        word_names=data.get("word_names", []),
     )
 
 
@@ -3585,6 +3630,8 @@ class DocumentAnonymizer:
             mappings["names"][real_parts[-1]] = tarn_parts[-1]  # Nachname
 
         # Weitere Namen (nur wenn nicht auf Whitelist und keine Amtsperson)
+        own_keys = set(mappings["names"])
+        extra_words: List[str] = []
         if weitere_namen:
             for name in weitere_namen:
                 # Check ob explizit whitelisted
@@ -3599,11 +3646,12 @@ class DocumentAnonymizer:
                         name, mappings["names"], excluded_name_parts=excluded_name_parts)
                     mappings["names"][name] = title_fake
 
-                    bare = m.group(1)
+                    bare = re.sub(r"^(?:(?:Frau|Herrn?|Dr\.|Prof\.|med\.)\s+)+", "", m.group(1))
                     if bare not in mappings["names"] and bare not in whitelist_set:
                         bare_fake = _generate_relative_tarnname(
                             bare, mappings["names"], excluded_name_parts=excluded_name_parts)
                         mappings["names"][bare] = bare_fake
+                        extra_words += add_person_parts(mappings["names"], bare, bare_fake, whitelist_set)
                     continue
 
                 # Check ob Amtsperson durch Titel (z.B. "Dr. Meyer" -> "Dr." ist Title)
@@ -3614,9 +3662,14 @@ class DocumentAnonymizer:
                 fake = _generate_relative_tarnname(
                     name, mappings["names"], excluded_name_parts=excluded_name_parts)
                 mappings["names"][name] = fake
+                ordered = " ".join(reversed(name.split(", ", 1))) if ", " in name else name
+                extra_words += add_person_parts(mappings["names"], ordered, fake, whitelist_set)
 
+        map_extra_name_words(mappings["names"], extra_words, excluded_name_parts)
         for name, fake in list(mappings["names"].items()):
             mappings["names"].setdefault(name.upper(), fake.upper())
+        word_names = sorted(word for word in set(mappings["names"]) - own_keys - set(weitere_namen or [])
+                            if word.casefold() in _WORD_NAMES)
 
         # Geburtsdatum
         mappings["dates"][geburtsdatum] = fake_geb
@@ -3640,6 +3693,7 @@ class DocumentAnonymizer:
             self._add_scanned_mappings(mappings, scanned_data, excluded_name_parts, whitelist_set)
 
         return AnonymProfile(
+            word_names=word_names,
             client_id=client_id,
             tarnname=tarnname,
             fake_geburtsdatum=fake_geb,
@@ -3954,7 +4008,9 @@ class DocumentAnonymizer:
             whitelist=profile.whitelist,
             confirm_names=True,
         )
-        self._review_count = len(set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
+        left = {word for word in profile.word_names
+                if any(not _names_a_person(m) for m in _term_pattern(word, ignore_case=False).finditer(text))}
+        self._review_count = len(left | set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
         if self._review_count:
             logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         self._add_scanned_mappings(profile.mappings, scanned, whitelist=profile.whitelist, source_text=text)
@@ -4327,7 +4383,9 @@ class DocumentAnonymizer:
             for variant in _spelling_variants(key):
                 if variant.strip().lower() not in wl_lower:
                     all_replacements.setdefault(variant, value)
-        return sorted(all_replacements.items(), key=lambda x: len(x[0]), reverse=True)
+        ordered = sorted(all_replacements.items(), key=lambda x: len(x[0]), reverse=True)
+        guarded = set(profile.word_names)
+        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered]
 
     def _anonymize_eml(self, path: Path, profile: AnonymProfile) -> Tuple[bool, int]:
         """
@@ -4594,6 +4652,11 @@ class DocumentAnonymizer:
             term for mapping in profile.mappings.values() for term in mapping if term
         }
         identity_terms.update(getattr(profile, "identity_terms", []) or [])
+        word_names = set(profile.word_names)
+        for url in re.findall(r"(?i)\b(?:https?|mailto|file):[^\s)>\]\"'\u241e]+", text):
+            joined = re.sub(r"[\W_]", "", url).casefold()
+            if any(len(t.split()) > 1 and re.sub(r"[\W_]", "", t).casefold() in joined for t in identity_terms):
+                return True
         for term in identity_terms:
             if not term or re.fullmatch(r"\[[A-Z0-9_ -]{1,80}_ANON\]", term, re.IGNORECASE):
                 continue
@@ -4604,6 +4667,8 @@ class DocumentAnonymizer:
                     if any(start <= match.start() and match.end() <= end for start, end in safe_email_spans):
                         continue
                     if _is_everyday_word(match, term, profile):
+                        continue
+                    if term in word_names and not _names_a_person(match):
                         continue
                     return True
 

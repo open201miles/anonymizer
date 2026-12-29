@@ -254,6 +254,7 @@ Diese Fälle bleiben in der Ausgabe stehen; bitte von Hand danach suchen:
 Weitere Grenzen:
 
 - `.eml` und `.msg` mit irgendeinem Anhang, eingebetteten Bild oder angehängter Mail werden abgelehnt. Anhänge werden noch nicht verarbeitet.
+- Weitere Personen (`weitere_namen`, Eltern): Vor- und Nachname werden auch allein ersetzt. Ein Bestandteil, der zugleich ein gewöhnliches Wort ist (feste Liste, z. B. Sommer, Klein, Mai), wird allein nur nach einer Anrede oder einem bekannten Vornamen ersetzt; sonst bleibt er stehen und zählt als unsicher. Ein Wort, das in der Liste fehlt, wird überall ersetzt.
 - `own_profile` übergeht die Ersatzwerte des Profils. Ein echter Name, der nur aus diesen Ersatzwörtern besteht, gilt deshalb als sauber.
 - `allow_unverified_media=True` ist eine ausdrückliche Ausnahme: Bilder, eingebettete Objekte und Makros in Office-Dateien werden dann ungelesen veröffentlicht.
 
