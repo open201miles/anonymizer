@@ -225,6 +225,7 @@ sequenceDiagram
 - PDFs are written as text; the original layout cannot be restored from it.
 - What still needs a look is listed in `AnonymResult.review_list` (word, context, place, reason, count); `anonymize --review-list` prints it. The list contains real names: show it locally, never store it next to the output or log it.
 - Restoring takes file names, sheet names, bookmarks and defined names from the mapping in the encrypted key; what can no longer be found is reported. After anonymizing single files the host must save the key again. Do not use a key written by this version with an older one: it ignores the mapping without saying so.
+- `anonymizer deanonymize` exits with 0 when done, 3 when the output was published but some files were not taken over, 1 when nothing was published. The list of files not taken over can contain real names.
 
 ---
 

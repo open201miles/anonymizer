@@ -3099,6 +3099,23 @@ def _external_paths(path: Path) -> List[ReviewEntry]:
             for target, number in found.items()]
 
 
+def _picture_only_reason(path: Path) -> str:
+    """Eine Arbeitsmappe, die nur ein Bild enthält, hätte nach dem Leeren nichts Lesbares mehr."""
+    if path.suffix.lower() != ".xlsx":
+        return ""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if not any(name.startswith("xl/media/") for name in archive.namelist()):
+                return ""
+        book = _load_workbook(path)
+        empty = not any(cell.value not in (None, "") for sheet in book.worksheets
+                        for row in sheet.iter_rows() for cell in row)
+        book.close()
+    except Exception:  # kaputte Dateien melden die nächsten Schritte
+        return ""
+    return "enthält keinen lesbaren Text" if empty else ""
+
+
 def _restore_unchanged_parts(original: bytes, path: Path) -> None:
     """python-docx schreibt jeden XML-Teil neu. Wo sich am Inhalt nichts geändert hat, kommen die alten Bytes zurück."""
     def same(before: bytes, after: bytes) -> bool:
@@ -4930,7 +4947,7 @@ class DocumentAnonymizer:
             self.rejection_reason = ("Die Datei ist eine Verknüpfung und wird nicht verfolgt" if _is_link_like(source)
                                      else "Die Datei fehlt, ist zu groß oder ist keine gewöhnliche Datei")
             return False, 0, None
-        reason = _unread_content_reason(source) or self._package_reason(source)
+        reason = _unread_content_reason(source) or self._package_reason(source) or _picture_only_reason(source)
         if reason:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             self.rejection_reason = reason
@@ -5176,7 +5193,7 @@ class DocumentAnonymizer:
                     result.errors.append("link-like directory")
                     directories.remove(directory)
             for name in names:
-                if name.startswith("."):
+                if name.startswith((".", "~$")):  # "~$": Sperrdateien von Office
                     continue
                 if _is_link_like(root_path / name):
                     result.errors.append("link-like file")
@@ -5221,6 +5238,7 @@ class DocumentAnonymizer:
                 result.processed_files += 1
                 self.rejection_reason = ""
                 suffix = filepath.suffix.lower()
+                label = f"file-{index}"
                 if suffix not in SUPPORTED_SUFFIXES:
                     result.skipped_files += 1
                     result.errors.append(f"file-{index}: unsupported format")
@@ -5230,7 +5248,13 @@ class DocumentAnonymizer:
                     safe = Path(*(_replace_names_in_filename(part, profile) for part in relative.parts[:-1]),
                                 _safe_file_name(relative.name, profile))
                     rel = _anonymize_relative_path(safe, profile)
+                    label = f"file-{index} ({rel.as_posix()})"  # der Name ohne die eingetragenen Namen
                     staged = staging / rel
+                    number = 1
+                    while rel != relative and (str(converted_output_name(staged)).casefold() in claimed
+                                               or staged.exists()):
+                        number += 1  # zwei Schreibweisen wurden zum selben Namen
+                        staged = staging / rel.with_name(f"{rel.stem}_{number}{rel.suffix}")
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     claim_output_name(claimed, staged, filepath, check_disk=True)
                     raw = Path(staging_dir).resolve() / f"raw-{index}{suffix}"
@@ -5257,7 +5281,7 @@ class DocumentAnonymizer:
                 except Exception:
                     result.skipped_files += 1
                     reason = self.unreadable_reason(filepath) or self.rejection_reason
-                    result.errors.append(f"file-{index}: {reason or 'nicht anonymisiert'}")
+                    result.errors.append(f"{label}: {reason or 'nicht anonymisiert'}")
 
             profile.restore = kept
             if result.errors:
@@ -6016,7 +6040,9 @@ class DocumentDeanonymizer:
                     directories.remove(directory)
             for name in names:
                 candidate = root_path / name
-                if _is_link_like(candidate):
+                if name.startswith("~$"):
+                    continue
+                elif _is_link_like(candidate):
                     result.errors.append("link-like file")
                 elif candidate.suffix.lower() in all_suffixes and not name.startswith("."):
                     files.append(candidate)
@@ -6066,7 +6092,8 @@ class DocumentDeanonymizer:
                     if self.unrestored:
                         result.unrestored[f"file-{index}"] = self.unrestored
                 except Exception:
-                    result.errors.append(f"file-{index}: de-anonymization failed")
+                    name = filepath.relative_to(source_root).as_posix()  # Name im anonymisierten Ordner
+                    result.errors.append(f"file-{index} ({name}): de-anonymization failed")
 
             if result.errors:
                 result.anonymized_files = 0
@@ -6221,9 +6248,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                   + ", ".join(f"{name} ({number})" for name, number in result.unrestored.items()))
 
 
-        for error in result.errors:  # Dateinamen des anonymisierten Ordners, also Tarnnamen
+        published = result.skipped_files and len(result.errors) == result.skipped_files
+        if result.errors:  # Namen nicht übernommener Dateien sind unverändert und können Klarnamen sein
+            print("Die folgende Liste kann Klarnamen enthalten; bitte nicht weitergeben.")
+        for error in result.errors:
             print(f"  {error}")
-        return 0 if not result.errors else 1
+        return 0 if not result.errors else 3 if published else 1
 
     return 2
 
