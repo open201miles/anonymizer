@@ -22,6 +22,7 @@
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 
 ### Neu
+- Einstellungen für einbindende Anwendungen: `DocumentAnonymizer.remove_rejected`, `DocumentAnonymizer.clients_dir`, `core.ALLOW_SYNCED_KEY_READ`. Meldungen zu fehlendem Sprachmodell, kurzem Passwort und synchronisierten Ordnern sind deutsch und nennen den nächsten Schritt.
 - `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
 - Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.
 - `tests/test_detection_cases.py`: Erkennungsfälle mit erfundenen Angaben, darunter bekannte Grenzen als `xfail`.

@@ -2659,6 +2659,12 @@ def _derive_key(password: str, salt: bytes) -> bytes:
     return base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
 
 
+_SHORT_PASSWORD = ("Das Passwort braucht mindestens 12 Zeichen. Nächster Schritt: ein längeres wählen. "
+                   "Vorhandene Schlüssel lassen sich weiter mit ihrem alten Passwort öffnen.")
+# Nur für Anwendungen mit Altbestand: vorhandene Schlüssel auch aus synchronisierten Ordnern lesen.
+ALLOW_SYNCED_KEY_READ = False
+
+
 def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) -> Path:
     """
     Speichert das AnonymProfile authentifiziert mit Fernet verschlüsselt.
@@ -2671,7 +2677,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
     if not isinstance(password, str) or len(password) < 12:
-        raise ValueError("Password must contain at least 12 characters")
+        raise ValueError(_SHORT_PASSWORD)
 
     # Profil als JSON serialisieren
     data = {
@@ -2695,7 +2701,8 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     # Speichern: Salt (16 Bytes fest) + verschlüsselte Daten
     path = Path(output_path).expanduser()
     if _is_cloud_path(path):
-        raise ValueError("Encrypted key files must not be written to cloud-synced paths")
+        raise ValueError("Neue Schlüssel dürfen nicht in einem synchronisierten Ordner liegen (z. B. OneDrive). "
+                         "Nächster Schritt: einen lokalen Ordner wählen.")
     _reject_symlink(path, allow_missing_leaf=True)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(path.parent)
@@ -2738,8 +2745,9 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
 
     path = Path(key_path).expanduser()
-    if _is_cloud_path(path):
-        raise ValueError("Encrypted key files must not be read from cloud-synced paths")
+    if _is_cloud_path(path) and not ALLOW_SYNCED_KEY_READ:
+        raise ValueError("Dieser Schlüssel liegt in einem synchronisierten Ordner. "
+                         "Nächster Schritt: die Datei in einen lokalen Ordner verschieben.")
     path = _validate_regular_input(path)
     if path.stat().st_size > _MAX_KEY_FILE_BYTES:
         raise ValueError("Key file exceeds the 10 MiB safety limit")
@@ -3553,6 +3561,11 @@ class DocumentAnonymizer:
         3. Schluessel wird AES-verschluesselt gespeichert
     """
 
+    # Für Anwendungen, die Arbeitskopien übergeben: eine abgelehnte Datei wird gelöscht.
+    remove_rejected = False
+    # Zielordner von anonymize_folder ohne output_folder; None = ANONYMIZER_HOME/klienten
+    clients_dir: Optional[Path] = None
+
     def __init__(
         self,
         *,
@@ -3631,8 +3644,8 @@ class DocumentAnonymizer:
         }
         if self.require_ner and not (SPACY_AVAILABLE and any(_get_spacy_model(m) is not None for m in NER_MODELS)):
             raise RuntimeError(
-                "Person-name scanning requires spaCy and a configured NER model; "
-                "set require_ner=False only for an explicitly reviewed reduced-coverage workflow")
+                "Ohne Sprachmodell wird nichts anonymisiert. Nächster Schritt: das Modell installieren mit "
+                "\"python -m spacy download de_core_news_lg\".")
         allowed = [*self.global_whitelist.get("names", []),
                    *self.global_whitelist.get("organizations", []), *(whitelist or [])]
 
@@ -4295,6 +4308,16 @@ class DocumentAnonymizer:
     def anonymize_file_with_output(
         self, filepath: str, profile: AnonymProfile, *, rename: bool = True
     ) -> Tuple[bool, int, Optional[Path]]:
+        result = self._anonymize_checked(filepath, profile, rename=rename)
+        source = Path(filepath)
+        if (not result[0] and self.remove_rejected and source.suffix.lower() in _WORKING_COPY_SUFFIXES
+                and source.is_file() and not source.is_symlink()):
+            source.unlink()
+        return result
+
+    def _anonymize_checked(
+        self, filepath: str, profile: AnonymProfile, *, rename: bool
+    ) -> Tuple[bool, int, Optional[Path]]:
         """
         Wie anonymize_file, liefert zusätzlich den verbindlichen Ausgabepfad.
 
@@ -4483,14 +4506,14 @@ class DocumentAnonymizer:
             output_folder: Zielordner (default: ANONYMIZER_HOME/klienten/<client_id>)
         """
         if not isinstance(password, str) or len(password) < 12:
-            raise ValueError("Password must contain at least 12 characters")
+            raise ValueError(_SHORT_PASSWORD)
         result = AnonymResult()
         src = Path(folder)
         if output_folder:
             dest = Path(output_folder)
         else:
             anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
-            dest = anon_home / "klienten" / _validate_client_id(profile.client_id)
+            dest = (self.clients_dir or anon_home / "klienten") / _validate_client_id(profile.client_id)
 
         _reject_symlink(src)
         if not src.is_dir():
