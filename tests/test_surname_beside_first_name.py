@@ -1,4 +1,6 @@
 """Wortgleicher Nachname einer weiteren Person neben ihrem Vornamen (erfundene Angaben)."""
+import re
+
 import pytest
 
 from anonymizer_modul import core
@@ -22,7 +24,8 @@ def run(tmp_path, line, other="Ottilie Koch"):
 @pytest.mark.parametrize("case", [str, str.upper])
 def test_beside_the_first_name_it_is_the_name(tmp_path, surname, form, case):
     result = run(tmp_path, form.format(N=case(surname)), f"Ottilie {surname}")
-    assert surname.casefold() not in result.casefold() and "ottilie" not in result.casefold()
+    # ganze Wörter: ein zufälliges Pseudonym darf den Nachnamen als Teil enthalten („Tarnberger“ bei „Berg“)
+    assert not {surname.casefold(), "ottilie"} & set(re.findall(r"\w+", result.casefold())), result
 
 
 @pytest.mark.parametrize("line", ["DER KOCH", "Der Koch kam.", "Ottilie sprach mit dem Koch.", "Ottilie, koch bitte.",
