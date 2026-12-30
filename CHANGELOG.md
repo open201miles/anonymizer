@@ -4,6 +4,7 @@
 
 ### Behoben
 - Ordner-Rücktausch: `.xlsx` wird zurückgesetzt statt still zu fehlen; jede nicht übernommene Datei steht in `AnonymResult.errors` und zählt in `skipped_files`.
+- Überschneiden sich zwei Namenstreffer (z. B. „Ottilie Maria“ und „Maria Freitag“), wird der ganze Bereich ersetzt; vorher blieb ein Rest ohne Meldung stehen.
 - Word öffnet anonymisierte und zurückgetauschte `.docx` wieder: Beim Ersetzen gingen Namensraum-Deklarationen verloren. Teile ohne Treffer bleiben Byte für Byte unverändert, geänderte behalten Präfixe und Deklarationen.
 - Namen, die nur das Modell findet, bleiben seltener still stehen: Gesucht wird zusätzlich in einer Lesart, in der ein einzelner Zeilenumbruch oder ein Spaltenabstand wie ein Leerzeichen zählt (Leerzeile bleibt Grenze; Zellen untereinander werden nicht verbunden). Steht nach der Ersetzung ein Nachname nur durch ein Tag oder eine Spalte vom Vornamen getrennt, erscheint er in der Prüfliste. Ebenso großgeschriebene Wörter, die in einer eigenen Zeile, Zelle oder Spalte neben einem Namen stehen.
 - Eindeutige Fachwörter (z. B. „Logopädie“, „Ergotherapie“, „Frühförderung“) neben einem erkannten Namen werden nicht mehr mit ihm gelernt und verschwinden deshalb nicht mehr aus der Akte. Jedes andere Wort bleibt am Treffer, denn es kann selbst ein Name sein. Steht ein solches Wort allein, gilt es nicht als Name.
