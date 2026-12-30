@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
+- Prüfliste: Reste wie „und andere“ sind keine eigenen Einträge mehr, führende Striche und Satzzeichen fallen weg.
+- Windows: Das Merken von „ist kein Name“ wartet, wenn die Datei gerade gelesen wird, und räumt liegengebliebene
+  Zwischendateien weg.
 - Weiches Trennzeichen und Zeichen ohne Breite mitten im Namen ließen ihn stehen. Für den Abgleich zählen sie nicht mehr;
   nach dem Rücktausch steht der Name ohne sie da, der übrige Text bleibt zeichengenau.
 - DOCX: Eine über mehrere Läufe geteilte Feldanweisung mit einem Namen blieb unbemerkt; die Rest-Prüfung liest sie am Stück.
