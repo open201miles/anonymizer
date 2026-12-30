@@ -213,7 +213,7 @@ sequenceDiagram
 ## Sicherheitsvertrag
 
 - `anonymize_folder()` veröffentlicht entweder einen vollständig geprüften Zielbaum oder gar keinen (`All-or-Nothing`). Nicht unterstützte Dateien, Parserfehler, symbolische Links, Namenskollisionen und Restdaten stoppen die Veröffentlichung.
-- Relative Ordner- und Dateinamen werden pseudonymisiert. Die Einzeldatei-API verweigert identifizierende Dateinamen, da ihr Rückgabewert keinen neuen Pfad transportiert; für solche Eingaben ist der Ordner-Workflow vorgesehen.
+- Relative Ordner- und Dateinamen werden pseudonymisiert. `anonymize_file_with_output` benennt eine solche Datei um und liefert den neuen Pfad; `anonymize_file` lehnt sie ab, da ihr Rückgabewert keinen Pfad trägt. In Dateinamen gelten `_`, `-`, `.`, Ziffern und der Wechsel von klein zu groß als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss. Ein Name ohne solche Grenze (`aktekranewitter`) wird nicht gefunden. Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht.
 - Schlüsseldateien werden mit Fernet authentifiziert verschlüsselt; der Schlüssel wird per PBKDF2-HMAC-SHA256 (480.000 Iterationen) aus einem Passwort abgeleitet. Die Ablage und ENV-Overrides in bekannten Cloud-Sync-Pfaden werden aktiv abgelehnt.
 - De-anonymisierte Klartextordner dürfen nicht in bekannte Cloud-Sync-Pfade geschrieben werden.
 - Die automatische Personennamenerkennung arbeitet standardmäßig fail-closed: Fehlen spaCy oder die konfigurierten Modelle, bricht der Scan ab. Ein reduzierter Modus muss explizit mit `require_ner=False` gewählt werden.

@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
+- Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht. Funktionsadressen wie `info@` bleiben.
 - `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS (auch in `<object data=…>`). Aus dem Textteil verschwinden nur Klammern mit Dateiname, `cid` oder alt-Text eines entfernten Bildes; der übrige Fließtext bleibt Zeichen für Zeichen erhalten.
 - Die Namenserkennung greift nie über eine HTML-Tag-Grenze; vorher konnte ein Treffer wie `Text.</p` das Markup zerstören.
 - Eine abgelehnte Datei nennt ihren Grund als Kategorie ohne den Namen: im Protokoll, in `rejection_reason` und im Ordnerlauf in `AnonymResult.errors`.
