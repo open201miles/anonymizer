@@ -28,6 +28,11 @@ def test_a_word_next_to_a_name_is_listed_first(tmp_path: Path, monkeypatch, text
 @pytest.mark.parametrize("word,text,expected", [
     ("Befund", "Der Befund liegt vor.", True),
     ("Logopädie", "Die Logopädie beginnt.", True),
+    ("Kranewitter", "Die Kranewitter kam.", False),
+    ("Kaplan", "Kaplan kam.", False),
+    ("Fischer", "Der Fischer kam.", False),
+    ("Schulbericht", "Schulbericht", True),
+    ("Logopädischer Bericht", "Logopädischer Bericht", False),
     ("Kranewitter", "Der Kranewitter kam. Kranewitter ging.", False),
     ("Gruppe", "Frau Gruppe kam.", False),
     ("Gruppe", "Ida Gruppe kam.", False),
@@ -59,3 +64,25 @@ def test_a_shared_word_never_keeps_a_registered_name(tmp_path: Path, monkeypatch
     path = tmp_path / "a.txt"
     review(path, "Heute Zwetschgenbaum da.")
     assert "Zwetschgenbaum" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("line,word", [
+    ("Quittner, Quirin fehlte.", "quittner"),
+    ("Heute kam Quittner Quirin.", "quittner"),
+    ("Heute kam Quirin-Quittner.", "quittner"),
+])
+def test_neighbors_count_in_both_directions(line, word):
+    assert "mit" not in core._neighbor_words([("Zeile 1", "Mit Quirin.")], {"quirin"})
+    found = core._neighbor_words([("Zeile 1", line)], {"quirin"})
+    assert word in found, found
+
+
+@pytest.mark.parametrize("line", ["Quittner\nQuirin", "Quittner\tQuirin", "Quittner. Quirin kam.",
+                                  "Quirin, Quittner und andere"])
+def test_no_neighbor_across_line_cell_or_punctuation(line):
+    assert "quittner" not in core._neighbor_words([("Zeile 1", line)], {"quirin"})
+
+
+def test_a_common_word_next_to_a_name_stays_in_the_first_stage(tmp_path: Path):
+    entries = review(tmp_path / "a.txt", "Heute kam Quirin Schule dazu.")
+    assert all(entry.likely for entry in entries if entry.word == "Schule"), [(e.word, e.likely) for e in entries]
