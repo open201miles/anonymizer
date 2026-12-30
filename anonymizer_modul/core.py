@@ -4311,12 +4311,25 @@ class DocumentAnonymizer:
     def anonymize_file_with_output(
         self, filepath: str, profile: AnonymProfile, *, rename: bool = True
     ) -> Tuple[bool, int, Optional[Path]]:
-        result = self._anonymize_checked(filepath, profile, rename=rename)
-        source = Path(filepath)
-        if (not result[0] and self.remove_rejected and source.suffix.lower() in _WORKING_COPY_SUFFIXES
+        try:
+            result = self._anonymize_checked(filepath, profile, rename=rename)
+        except BaseException:
+            try:
+                self._discard_rejected(Path(filepath))
+            except OSError:  # der ursprüngliche Fehler zählt, der Aufrufer räumt nach
+                logger.error("Eine abgelehnte Arbeitskopie konnte nicht gelöscht werden.")
+            raise
+        if not result[0]:
+            try:
+                self._discard_rejected(Path(filepath))
+            except OSError as exc:
+                raise ArtifactCleanupError("1 abgelehnte Arbeitskopie konnte nicht gelöscht werden") from exc
+        return result
+
+    def _discard_rejected(self, source: Path) -> None:
+        if (self.remove_rejected and source.suffix.lower() in _WORKING_COPY_SUFFIXES
                 and source.is_file() and not source.is_symlink()):
             source.unlink()
-        return result
 
     def _anonymize_checked(
         self, filepath: str, profile: AnonymProfile, *, rename: bool
@@ -4371,10 +4384,16 @@ class DocumentAnonymizer:
             try:
                 shutil.copyfile(output, staged)
                 os.replace(staged, final)
+                ours = _file_identity(os.lstat(final))
             finally:
                 staged.unlink(missing_ok=True)
             if final != source:
-                source.unlink(missing_ok=True)
+                try:
+                    source.unlink(missing_ok=True)
+                except OSError:
+                    if _file_identity(os.lstat(final)) == ours:
+                        final.unlink(missing_ok=True)
+                    raise
         return True, count, final
 
     def _anonymize_work_copy(
@@ -4525,13 +4544,13 @@ class DocumentAnonymizer:
         destination = dest.expanduser().resolve(strict=False)
         if (_residual_originals(str(destination), _collect_replacements(profile))
                 or _replace_names_in_filename(str(destination), profile) != unicodedata.normalize("NFC", str(destination))):
-            raise ValueError("Destination path contains a mapped identity")
+            raise ValueError("Der Pfad des Ausgabeordners enthält einen Namen. Nächster Schritt: einen Ordner ohne Namen wählen.")
         if destination == source_root or _is_relative_to(destination, source_root):
-            raise ValueError("Destination must be outside the source tree")
+            raise ValueError("Quell- und Ausgabeordner dürfen nicht ineinander liegen. Nächster Schritt: einen getrennten Ordner wählen.")
         ensure_disjoint_roots(source_root, destination)
         _reject_symlink(dest, allow_missing_leaf=True)
         if dest.exists() and any(dest.iterdir()):
-            raise ValueError("Destination must be absent or empty")
+            raise ValueError("Der Ausgabeordner ist nicht leer. Nächster Schritt: einen leeren oder neuen Ordner wählen.")
 
         files: List[Path] = []
         for root, directories, names in os.walk(source_root, followlinks=False):
@@ -4613,12 +4632,12 @@ class DocumentAnonymizer:
                 except Exception:
                     result.skipped_files += 1
                     reason = self.unreadable_reason(filepath) or self.rejection_reason
-                    result.errors.append(f"file-{index}: {reason or 'anonymization failed'}")
+                    result.errors.append(f"file-{index}: {reason or 'nicht anonymisiert'}")
 
             if result.errors:
                 result.anonymized_files = 0
                 result.replacements_total = 0
-                result.errors.append("No output was published because validation failed")
+                result.errors.append("Nichts wurde ausgegeben, weil mindestens eine Datei nicht sicher anonymisiert werden konnte")
                 self._progress.status = "error"
                 return result
 

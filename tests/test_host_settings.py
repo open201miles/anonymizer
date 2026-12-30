@@ -51,3 +51,14 @@ def test_synced_key_is_readable_only_on_request(tmp_path: Path, monkeypatch):
         core.encrypt_key_file(data, str(synced), KENNWORT)
     with pytest.raises(ValueError, match="12 Zeichen"):
         core.encrypt_key_file(data, str(tmp_path / "b.schluessel.enc"), "kurz")
+
+
+def test_working_copy_is_removed_when_the_target_exists(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(core.DocumentAnonymizer, "remove_rejected", True)
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    path = tmp_path / "Mail.msg"
+    path.write_bytes(b"erfunden")
+    monkeypatch.setattr(anonymizer, "_anonymize_checked", lambda *a, **k: (_ for _ in ()).throw(FileExistsError("Mail.txt")))
+    with pytest.raises(FileExistsError):
+        anonymizer.anonymize_file(str(path), profile(anonymizer))
+    assert not path.exists()
