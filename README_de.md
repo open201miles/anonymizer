@@ -219,7 +219,7 @@ sequenceDiagram
 - Die automatische Personennamenerkennung arbeitet standardmäßig fail-closed: Fehlen spaCy oder die konfigurierten Modelle, bricht der Scan ab. Ein reduzierter Modus muss explizit mit `require_ner=False` gewählt werden.
 - Die Namenserkennung verbindet spaCy-NER, Anreden und eine Vornamenliste. Standardmäßig (`confirm_names=True`) werden nur Namen ersetzt, die das deutsche Modell, die Liste oder eine Anrede bestätigt.
 - **Prüfliste:** Erkannte, aber verworfene Namen stehen in `ner_review_only`. Sie werden nicht ersetzt und gehören von Hand geprüft. Ein Eintrag dort gilt nicht als Rest. `anonymize_file` und `anonymize_folder` nennen nur die Anzahl; wer die Namen sehen will, ruft vorher `scan_*` auf.
-- `word/media`- und `xl/media`-Einträge (eingebettete Bilder) in DOCX/XLSX blockieren standardmäßig die Veröffentlichung (keine OCR-Garantie). Ein vertrauenswürdiges Referenztemplate (`trusted_template_path`) erlaubt gezielt Medien, deren SHA-256-Hash byte-identisch aus diesem Template stammt.
+- Bilder in DOCX/XLSX (PNG, JPEG, GIF, BMP, SVG, z. B. Logo oder Briefkopf) werden durch eine leere Fläche ersetzt und ihre Beschreibungen geleert, denn einen Namen auf einem Bild liest niemand; die Anzahl wird gemeldet. Ein vertrauenswürdiges Referenztemplate (`trusted_template_path`) behält Bilder, deren SHA-256-Hash byte-identisch aus dem Template stammt. Eingebettete Dateien, ActiveX, Makros und andere Medienformate (EMF, WMF, TIFF, HD-Foto, Video) lassen die Datei scheitern, `rejection_reason` nennt den Grund.
 - PDFs werden als Text ausgegeben; das Original-Layout lässt sich daraus nicht wiederherstellen.
 
 ---
@@ -234,7 +234,7 @@ sequenceDiagram
 | `INV-LOCAL-04` | Name Confirmation | Ersetzte Namen sind durch das deutsche Modell, die Vornamenliste oder eine Anrede bestätigt (`confirm_names=True`). |
 | `INV-LOCAL-05` | Review List | Erkannte, aber verworfene Namen stehen in `ner_review_only`. |
 | `INV-LOCAL-06` | No Unread Content | Mail-Anhänge, PDF-Anhänge und ungelesene Teile von Office-Dateien werden abgelehnt. |
-| `INV-LOCAL-07` | Trusted Template SHA-256 | Eingebettete Bildmedien in Office-Dokumenten passieren nur bei exakter SHA-256-Byte-Übereinstimmung mit einem Referenztemplate. |
+| `INV-LOCAL-07` | Trusted Template SHA-256 | Ein Bild in einem Office-Dokument bleibt nur bei exakter SHA-256-Byte-Übereinstimmung mit einem Referenztemplate stehen, sonst wird es geleert. |
 | `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF ist weder im Code noch in den Abhängigkeiten. |
 | `INV-LOCAL-09` | DSGVO Art. 4(5) Parität | Technische Umsetzung als Pseudonymisierung mit Re-Identifizierungsoption für Berechtigte, nicht als irreversible Zerstörung. |
 | `INV-LOCAL-10` | Atomic Directory Publish | Zielverzeichnisse werden in einer isolierten Staging-Zone erzeugt und per atomarem Filesystem-Rename bereitgestellt. |

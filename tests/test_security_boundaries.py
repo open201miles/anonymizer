@@ -589,7 +589,7 @@ class TestDocxBoundary(unittest.TestCase):
                 ).decode("utf-8", errors="replace")
             self.assertNotIn(email.casefold(), xml.casefold())
 
-    def test_unverified_media_fails_closed_and_preserves_original(self):
+    def test_unverified_media_is_blanked(self):
         from docx import Document
         from docx.shared import Inches
         import base64
@@ -605,13 +605,14 @@ class TestDocxBoundary(unittest.TestCase):
             document.add_paragraph(ORIGINAL)
             document.add_picture(str(image), width=Inches(0.1))
             document.save(path)
-            before = hashlib.sha256(path.read_bytes()).hexdigest()
-            success, count = DocumentAnonymizer(require_ner=False).anonymize_file(
+            success, _ = DocumentAnonymizer(require_ner=False).anonymize_file(
                 str(path), profile()
             )
-            self.assertFalse(success)
-            self.assertEqual(count, 0)
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+            self.assertTrue(success)
+            with zipfile.ZipFile(path) as archive:
+                media = [archive.read(n) for n in archive.namelist() if n.startswith("word/media/")]
+            self.assertTrue(media)
+            self.assertNotIn(png, media)
 
     def test_trusted_template_media_hash_match_publishes(self):
         """Media byte-identical to the trusted template's media passes."""
@@ -645,8 +646,8 @@ class TestDocxBoundary(unittest.TestCase):
             self.assertTrue(success)
             self.assertGreaterEqual(count, 1)
 
-    def test_trusted_template_media_hash_mismatch_still_blocks(self):
-        """A foreign image beside a template-matching one still fails closed."""
+    def test_foreign_image_is_blanked_template_image_stays(self):
+        """A foreign image beside a template-matching one is blanked, the template one stays."""
         from docx import Document
         from docx.shared import Inches
         import base64
@@ -676,14 +677,15 @@ class TestDocxBoundary(unittest.TestCase):
             document.add_picture(str(template_image), width=Inches(0.1))
             document.add_picture(str(foreign_image), width=Inches(0.1))
             document.save(document_path)
-            before = hashlib.sha256(document_path.read_bytes()).hexdigest()
 
-            success, count = DocumentAnonymizer(
+            success, _ = DocumentAnonymizer(
                 require_ner=False, trusted_template_path=str(template_path)
             ).anonymize_file(str(document_path), profile())
-            self.assertFalse(success)
-            self.assertEqual(count, 0)
-            self.assertEqual(hashlib.sha256(document_path.read_bytes()).hexdigest(), before)
+            self.assertTrue(success)
+            with zipfile.ZipFile(document_path) as archive:
+                media = [archive.read(n) for n in archive.namelist() if n.startswith("word/media/")]
+            self.assertIn(png_template, media)
+            self.assertNotIn(png_foreign, media)
 
 
 @unittest.skipUnless(EXCEL_AVAILABLE, "openpyxl required")

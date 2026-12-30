@@ -220,7 +220,7 @@ sequenceDiagram
 - Automatic person name recognition operates fail-closed by default: if spaCy or configured language models are missing, the scan terminates. A reduced mode must be explicitly opted into with `require_ner=False`.
 - Name detection combines spaCy NER, forms of address and a first-name list. By default (`confirm_names=True`) only names confirmed by the German model, the list or a form of address are replaced.
 - **Review list:** Names that were recognised but rejected are returned in `ner_review_only`. They are not replaced; check them by hand. A review entry is not a residue finding. `anonymize_file` and `anonymize_folder` report only the count; call `scan_*` beforehand to see the names.
-- Embedded media (`word/media`, `xl/media`) in DOCX/XLSX halts publication by default (no OCR guarantee). An optional trusted reference template (`trusted_template_path`) allows specific media entries whose SHA-256 hash matches the template byte-for-byte.
+- Pictures in DOCX/XLSX (PNG, JPEG, GIF, BMP, SVG, e.g. a logo or letterhead) are replaced by an empty area and their descriptions cleared, because nobody reads a name on a picture; the count is reported. A trusted reference template (`trusted_template_path`) keeps pictures whose SHA-256 matches the template byte for byte. Embedded files, ActiveX, macros and other media formats (EMF, WMF, TIFF, HD Photo, video) refuse the file, and `rejection_reason` says why.
 - PDFs are written as text; the original layout cannot be restored from it.
 
 ---
@@ -235,7 +235,7 @@ sequenceDiagram
 | `INV-LOCAL-04` | Name Confirmation | Replaced names are confirmed by the German model, the first-name list or a form of address (`confirm_names=True`). |
 | `INV-LOCAL-05` | Review List | Recognised but rejected names are listed in `ner_review_only`. |
 | `INV-LOCAL-06` | No Unread Content | Mail attachments, PDF attachments and unread parts of office files are refused. |
-| `INV-LOCAL-07` | Trusted Template SHA-256 | Embedded media in office files passes publication only upon byte-identical SHA-256 hash matching against a trusted template. |
+| `INV-LOCAL-07` | Trusted Template SHA-256 | A picture in an office file stays only upon byte-identical SHA-256 match against a trusted template; otherwise it is emptied. |
 | `INV-LOCAL-08` | AGPL Licensing Boundary | PyMuPDF appears neither in code nor in dependencies. |
 | `INV-LOCAL-09` | GDPR Art. 4(5) Parity | Architected as pseudonymization with authorized re-identification capabilities, not destructive irreversible destruction. |
 | `INV-LOCAL-10` | Atomic Directory Publish | Destination directories are assembled in isolated staging and swapped via atomic filesystem rename to prevent partial exposures. |

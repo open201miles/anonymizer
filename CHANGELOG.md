@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
+- DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP und SVG werden durch eine leere Fläche ersetzt, die Bildbeschreibungen geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
+- Jede Ablehnung nennt in `rejection_reason` einen Grund in einem Satz, auch bei eingebetteter Datei, Makro, nicht entfernbarem Bildformat, unbekanntem Dateiformat oder unlesbarer Datei.
+- `_inline_picture_reason()`: Hinweis „eingebettetes Bild“ für Mails auf Wegen, die nur den Text lesen.
 - Eindeutige Fachwörter (z. B. „Logopädie“, „Ergotherapie“, „Frühförderung“) neben einem erkannten Namen werden nicht mehr mit ihm gelernt und verschwinden deshalb nicht mehr aus der Akte. Jedes andere Wort bleibt am Treffer, denn es kann selbst ein Name sein.
 - `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS (auch in `<object data=…>`). Aus dem Textteil verschwinden nur Klammern mit Dateiname, `cid` oder alt-Text eines entfernten Bildes; der übrige Fließtext bleibt Zeichen für Zeichen erhalten.
 - Die Namenserkennung greift nie über eine HTML-Tag-Grenze; vorher konnte ein Treffer wie `Text.</p` das Markup zerstören.
