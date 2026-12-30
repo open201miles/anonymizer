@@ -541,15 +541,47 @@ def test_a_surname_split_off_the_first_name_is_listed_for_review(monkeypatch, gu
 
 @pytest.mark.parametrize("candidate, learned", [
     ("Ottilie Kranewitter\nLogop\u00e4die", "Ottilie Kranewitter"),
-    ("Frau Kranewitter  Danke", "Frau Kranewitter"),
+    ("Frau Kranewitter  Ergotherapie", "Frau Kranewitter"),
     ("Ottilie Kranewitter Logop\u00e4die", "Ottilie Kranewitter"),
-    ("Kranewitter\nDanke", "Kranewitter"),
+    ("Kranewitter\nFeinmotorik", "Kranewitter"),
     ("Ottilie Kranewitter\nKiplagat", "Ottilie Kranewitter\nKiplagat"),
     ("Ottilie von\nKranewitter", "Ottilie von\nKranewitter"),
     ("Ottilie Amara  Kranewitter", "Ottilie Amara  Kranewitter"),
-    ("Anna Gut", "Anna Gut"),
     ("Logop\u00e4die", ""),
+    # Familiennamen, die zugleich gewoehnliche Woerter sind: zwei Vornamen oder doppeltes Leerzeichen
+    ("Ottilie Brunhild Freitag", "Ottilie Brunhild Freitag"),
+    ("Frau Anna Maria Gut", "Frau Anna Maria Gut"),
+    ("Ottilie  Freitag", "Ottilie  Freitag"),
+    ("Ottilie  Ziel", "Ottilie  Ziel"),
 ])
 def test_only_report_words_are_cut_from_a_match(candidate, learned):
     """Ein unbekanntes Wort neben dem Namen bleibt am Treffer: Es koennte selbst ein Name sein."""
     assert core._without_report_words(candidate) == learned
+
+
+@pytest.mark.parametrize("text, listed", [
+    ("Ottilie Kranewitter\nKiplagat", "Kiplagat"),
+    ("Ottilie Kranewitter\nFreitag", "Freitag"),
+    ("<tr><td>Ottilie Kranewitter</td><td>Amara Kiplagat</td></tr>", "Amara Kiplagat"),
+    ("Ottilie Amara\nKranewitter", "Kranewitter"),
+])
+def test_a_name_left_beside_a_name_is_listed_for_review(monkeypatch, text, listed):
+    one_line_model(monkeypatch, r"Ottilie (?:Kranewitter|Amara)")
+    assert listed in service().scan_text_for_sensitive_data(text)["ner_review_only"]
+
+
+@pytest.mark.parametrize("text", [
+    "Ottilie Kranewitter\nLogop\u00e4die",
+    "Teilnehmer:\nOttilie Kranewitter",
+    "Ausgangslage\n\nDas Kind malt gern und baut mit Kl\u00f6tzen.\nElterngespr\u00e4ch",
+])
+def test_ordinary_surroundings_are_not_listed(monkeypatch, text):
+    one_line_model(monkeypatch, r"Ottilie Kranewitter")
+    assert not service().scan_text_for_sensitive_data(text)["ner_review_only"]
+
+
+@pytest.mark.parametrize("surname", ["Schule", "Familie", "Sprache"])
+def test_a_common_word_behind_a_first_name_is_still_listed(monkeypatch, surname):
+    one_line_model(monkeypatch, r"Amara Kiplagat")
+    text = f"Amara Kiplagat\nAnna  {surname}"
+    assert surname in service().scan_text_for_sensitive_data(text)["ner_review_only"]
