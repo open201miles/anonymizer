@@ -5434,11 +5434,12 @@ class DocumentDeanonymizer:
             raise ValueError("Destination must be absent or empty")
 
         # Dateien kopieren und de-anonymisieren
-        deanon_suffixes = {".docx", ".txt", ".md", ".eml"}
+        deanon_suffixes = {".docx", ".xlsx", ".txt", ".md", ".eml"}
         copy_only_suffixes = {".pdf"}
         all_suffixes = deanon_suffixes | copy_only_suffixes
 
         files: List[Path] = []
+        unhandled: List[str] = []  # kommen nicht in den Zielordner und werden deshalb genannt
         for root, directories, names in os.walk(source_root, followlinks=False):
             root_path = Path(root)
             for directory in list(directories):
@@ -5447,12 +5448,12 @@ class DocumentDeanonymizer:
                     directories.remove(directory)
             for name in names:
                 candidate = root_path / name
-                if name.startswith("."):
-                    continue
                 if _is_link_like(candidate):
                     result.errors.append("link-like file")
-                elif candidate.suffix.lower() in all_suffixes:
+                elif candidate.suffix.lower() in all_suffixes and not name.startswith("."):
                     files.append(candidate)
+                elif name.casefold() not in (".ds_store", "thumbs.db", "desktop.ini", ".profil.json"):  # letzteres legt der Lauf selbst an
+                    unhandled.append(candidate.relative_to(source_root).as_posix())
 
         reverse_profile = AnonymProfile(
             client_id=profile.client_id,
@@ -5502,6 +5503,11 @@ class DocumentDeanonymizer:
                 result.errors.append("No restored output was published because validation failed")
                 return result
             _publish_tree_atomically(staging, dest)
+
+        # Erst nach der Veröffentlichung: Ein fremdes Format hält die übrigen Dateien nicht zurück.
+        for name in sorted(unhandled):
+            result.skipped_files += 1
+            result.errors.append(f"nicht übernommen (Format wird nicht zurückgesetzt): {name}")
 
         return result
 
@@ -5627,6 +5633,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         if result.review_names:
             print(f"Dateinamen zum Prüfen (nicht in der Zuordnung): {len(result.review_names)}")
+
+
+        for error in result.errors:  # Dateinamen des anonymisierten Ordners, also Tarnnamen
+            print(f"  {error}")
         return 0 if not result.errors else 1
 
     return 2
