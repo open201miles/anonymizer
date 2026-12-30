@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
+- Weiches Trennzeichen und Zeichen ohne Breite mitten im Namen ließen ihn stehen. Für den Abgleich zählen sie nicht mehr;
+  nach dem Rücktausch steht der Name ohne sie da, der übrige Text bleibt zeichengenau.
+- DOCX: Eine über mehrere Läufe geteilte Feldanweisung mit einem Namen blieb unbemerkt; die Rest-Prüfung liest sie am Stück.
 - Ein erkannter Treffer über zwei Zeilen ohne namensfähigen Teil („die / Mutter“) führt nicht mehr zur Ablehnung der
   ganzen Datei.
 - DOCX: Ein eingetragener Name, der Teil eines Worts ist („Bergwerk“ beim Namen Berg), führt nicht mehr zur Ablehnung der Datei, wenn Word das Wort auf mehrere Läufe verteilt. Die Rest-Prüfung liest den Text jetzt je Absatz am Stück, Attribute weiter einzeln.
