@@ -2882,14 +2882,59 @@ def _merge_restore(entry: dict, other: dict) -> None:
             entry[field_name] = value if entry.get(field_name, value) == value else ""
 
 
+# Zwischen diesen steht im Absatz nichts Sichtbares: Text davor und danach ist ein Wort. Alles andere (Tabulator,
+# Umbruch, geschützter Trennstrich, Zeichnung, Fußnotenzeichen, Unbekanntes) trennt.
+_JOINING = frozenset("""
+r t hyperlink ins del moveFrom moveTo fld fldSimple fldChar instrText delText sdt sdtContent smartTag customXml
+dir bdo proofErr bookmarkStart bookmarkEnd commentRangeStart commentRangeEnd moveFromRangeStart moveFromRangeEnd
+moveToRangeStart moveToRangeEnd permStart permEnd softHyphen lastRenderedPageBreak
+""".split())
+_NO_TEXT = frozenset({"pPr", "rPr", "sdtPr", "sdtEndPr", "endParaRPr"})  # nur Eigenschaften
+
+
+def _paragraph_pieces(elem, joined: set, text_tag: str) -> Iterable[str]:
+    """Der Text eines Absatzes über Laufgrenzen hinweg; Absätze darin (Textfeld) sind eigene."""
+    for child in elem:
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p" or tag in _NO_TEXT:
+            continue
+        if tag == text_tag:
+            joined.add(child)
+            yield child.text or ""
+            continue
+        # Hoch- oder tiefgestellt ist sichtbar abgesetzt, etwa eine getippte Fußnotenziffer am Namen
+        apart = tag not in _JOINING or any(node.tag.endswith("}vertAlign") for node in child.iterfind("*/*"))
+        if apart:
+            yield "\n"
+        yield from _paragraph_pieces(child, joined, text_tag)
+        if apart and tag == "r":
+            yield "\n"
+
+
 def _xml_values(data: bytes) -> Iterable[str]:
-    """Jeder Textknoten und Attributwert eines XML-Teils, ohne Schriftangaben."""
+    """Jeder Text und Attributwert eines XML-Teils, ohne Schriftangaben; der Text eines Absatzes am Stück.
+
+    Word teilt ein Wort beliebig auf Läufe auf. Je Lauf geprüft, sähe "Berg|werk" wie der Name "Berg" aus.
+    """
     pending = [(ElementTree.fromstring(data), "")]
+    joined: set = set()  # schon im Absatz gelesen
     while pending:
         elem, parent = pending.pop()
         tag = elem.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            # sichtbarer und gelöschter Text getrennt, sonst läse sich "Krane(r)witter" nicht als Name
+            for text_tag in ("t", "delText"):
+                text = ""
+                for piece in _paragraph_pieces(elem, joined, text_tag):
+                    # Buchstabe an Ziffer über eine Laufgrenze bleibt Grenze ("Kranewitter|12.03.")
+                    edge = text[-1:] + piece[:1]
+                    if len(edge) == 2 and edge.isalnum() and edge[0].isalpha() != edge[1].isalpha():
+                        text += "\n"
+                    text += piece
+                if text.strip():
+                    yield text
         pending.extend((child, tag) for child in elem)
-        values = [elem.text, elem.tail]
+        values = [None if elem in joined else elem.text, elem.tail]
         if not _names_a_font(tag, parent):
             values += elem.attrib.values()
         yield from (value for value in values if value)
@@ -4796,6 +4841,7 @@ class DocumentAnonymizer:
                 # Ueber Zeilen oder Zellen bekommt nur ein Wort, das ein Name sein kann, eine Zuordnung. Sonst
                 # wuerden "und" oder "Mutter" in der ganzen Akte ersetzt; das Ganze kommt dann auf die Pruefliste.
                 pieces = [w for w in words if _may_be_a_name_part(w, source_text)]
+                pieces = pieces or [name]  # ohne Zuordnung lehnt die Schlusskontrolle die ganze Datei ab
                 if any(w not in pieces and w.casefold().strip(".") not in _PERSON_TITLES for w in words):
                     scanned_data.setdefault("split_hits", []).append(" ".join(words))
                 # Steht der Name auch in einer Zeile, gilt dort das Ganze wie ohne Umbruch ("Amara Li")
