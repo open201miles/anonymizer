@@ -608,6 +608,9 @@ def _docx_with_logo(tmp_path: Path, extra: str = "") -> Path:
         if shape.tag.endswith("}docPr"):
             shape.set("descr", "Logo Praxis Hollerbusch")
             shape.set("title", "Hollerbusch > Kopf")
+            for tag in ("a:hlinkClick", "a:hlinkHover"):  # QuickInfo eines Links auf dem Bild
+                link = shape.makeelement(docx.oxml.ns.qn(tag), {"tooltip": "Praxis Hollerbusch"})
+                shape.append(link)
     path = tmp_path / "bericht.docx"
     document.save(path)
     if extra:
@@ -641,9 +644,33 @@ def test_docx_pictures_are_blanked_with_their_descriptions(tmp_path: Path, caplo
     assert any(data in logo for data in _parts(restored).values())
 
 
+@pytest.mark.parametrize("suffix, blank", [
+    ("emf", core._BLANK_EMF), ("wmf", core._BLANK_WMF), ("tif", core._BLANK_TIFF), ("tiff", core._BLANK_TIFF)])
+def test_vector_and_tiff_pictures_are_blanked(tmp_path: Path, suffix, blank):
+    path = _docx_with_logo(tmp_path)
+    parts = _parts(path)
+    old = next(name for name in parts if name.startswith("word/media/"))
+    new = f"word/media/image7.{suffix}"
+    parts[new] = parts.pop(old) + b"Zwetschgenbaum"
+    rels = "word/_rels/document.xml.rels"
+    parts[rels] = parts[rels].replace(old.removeprefix("word/").encode(), new.removeprefix("word/").encode())
+    header = "word/_rels/header1.xml.rels"
+    parts[header] = parts[header].replace(old.removeprefix("word/").encode(), new.removeprefix("word/").encode())
+    parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+        b"<Default ", f'<Default Extension="{suffix}" ContentType="image/x-{suffix}"/><Default '.encode(), 1)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+
+    assert anonymizer.anonymize_file(str(path), profile)[0], anonymizer.rejection_reason
+    assert _parts(path)[new] == blank
+
+
 @pytest.mark.parametrize("part, expected", [
     ("word/embeddings/oleObject1.bin", "eingebettete Datei"),
-    ("word/media/image9.emf", "Format"),
+    ("word/media/media1.mp4", "Format"),
     ("word/media/hdphoto1.wdp", "Format"),
 ])
 def test_refused_package_names_its_reason(tmp_path: Path, part, expected):

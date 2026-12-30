@@ -22,17 +22,22 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import tempfile
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, reduce
+from operator import xor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
+from xml.etree.ElementTree import canonicalize as _canonicalize  # nur Vergleich eigener, schon geprüfter Teile
+from xml.parsers.expat import ExpatError
 from defusedxml import ElementTree
+from defusedxml import minidom
 
 # AES-Verschluesselung
 try:
@@ -129,6 +134,8 @@ class AnonymProfile:
     word_names: List[str] = field(default_factory=list)  # wortgleiche Teilnamen, nur als Name ersetzen
     skipped_officials: int = 0  # von der Titel-Ausnahme uebersprungene Eintraege; nur beim Anlegen gesetzt
     identity_terms: List[str] = field(default_factory=list)
+    # Ordnerlauf: neuer -> alter relativer Pfad. Enthält Klarnamen, steht deshalb nur im verschlüsselten Schlüssel.
+    restore_paths: Dict[str, str] = field(default_factory=dict)
 
     def validate_reverse_mapping(self) -> None:
         """Check this snapshot without changing it or exposing its values.
@@ -1904,6 +1911,28 @@ def _from_flowing_reading(name: str, text: str) -> str:
     return " ".join(_without_report_words(source.group(0)).split())
 
 
+def _joined_overlaps(names: List[str], text: str) -> List[str]:
+    """Bereiche, in denen sich Treffer ueberschneiden ("Ottilie Maria" und "Maria Freitag"), als ein Name.
+
+    Sonst wird der laengere ersetzt, der zweite passt danach nicht mehr und sein Rest bleibt stehen. Nur
+    echte Ueberschneidung: Zwei Personen nebeneinander haben kein gemeinsames Zeichen und bleiben zwei.
+    """
+    spans = sorted(match.span() for name in dict.fromkeys(names)
+                   for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+    joined: List[str] = []
+    start = end = 0
+    members: set = set()
+    for left, right in [*spans, (len(text) + 1, len(text) + 1)]:
+        if left < end:
+            end = max(end, right)
+        else:
+            if members and text[start:end] not in members:
+                _append_unique(joined, text[start:end])
+            start, end, members = left, right, set()
+        members.add(text[left:right])
+    return joined
+
+
 # Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
 _SPLIT_GAP = r"(?:[ \t\u00a0]*(?:<[^>\n]*>[ \t\u00a0]*)+|\t|[ \u00a0]{2,})"
 
@@ -2090,7 +2119,8 @@ def _find_sensitive_emails(text: str, known_names: Iterable[str], whitelist: Ite
             # Funktionsadressen (info@, poststelle@) bleiben; steht ein eingetragener Name davor, nicht.
             words = re.findall(r"[a-z]+", normalize(local))
             parts = trusted_parts - _NOT_A_NAME_PART
-            if email not in found and (parts.intersection(words) or any(
+            # "Post" steckt in poststelle@, "Info" in info@: Eine reine Funktionsadresse bleibt
+            if email not in found and not set(words) <= _FUNCTION_LOCAL_PARTS and (parts.intersection(words) or any(
                     len(part) >= 4 and part in "".join(words) for part in parts)):
                 found.append(email)
             continue
@@ -2139,7 +2169,7 @@ def get_local_keys_dir() -> Path:
     """
     env_override = os.environ.get("ANONYMIZER_KEYS_DIR")
     if env_override:
-        keys_dir = Path(env_override).expanduser()
+        keys_dir = _entry_path(env_override)
         if _is_cloud_path(keys_dir):
             raise ValueError("ANONYMIZER_KEYS_DIR must not point to a cloud-synced location")
         _reject_symlink(keys_dir, allow_missing_leaf=True)
@@ -2155,7 +2185,7 @@ def get_local_keys_dir() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")))
     else:
         base = Path.home() / ".local" / "share"
-    keys_dir = base / "anonymizer" / "keys"
+    keys_dir = _entry_path(base / "anonymizer" / "keys")
     if _is_cloud_path(keys_dir):
         raise ValueError("Resolved key directory is cloud-synced")
     _reject_symlink(keys_dir, allow_missing_leaf=True)
@@ -2187,6 +2217,13 @@ _UNVERIFIED_PACKAGE_PREFIXES = (
 # ein vertrauenswürdiges Template freigegeben werden; die anderen Praefixe in
 # _UNVERIFIED_PACKAGE_PREFIXES bleiben unconditional gesperrt.
 _TRUSTED_MEDIA_PREFIXES = ("word/media/", "xl/media/")
+
+
+def _stays_inside(root: Path, relative: str) -> bool:
+    """Ein gespeicherter relativer Pfad darf den Zielordner nicht verlassen."""
+    parts = relative.split("/")
+    return (all(part not in ("", ".", "..") for part in parts)
+            and _is_relative_to((root / relative).resolve(), root.resolve()))
 
 
 def _is_relative_to(path: Path, parent: Path) -> bool:
@@ -2225,6 +2262,18 @@ def _is_link_like(path: Path) -> bool:
     return bool(attributes & reparse_flag)
 
 
+def _entry_path(path, *, whole: bool = False) -> Path:
+    """Den gewählten Pfad einmal am Eingang auflösen (macOS: /tmp, /var, ~/OneDrive sind Verknüpfungen).
+
+    Danach wird nur noch das Ergebnis benutzt. Der letzte Name bleibt, wie er ist (außer mit whole), damit eine
+    gewählte Datei oder ein Ziel, das selbst eine Verknüpfung ist, weiter abgelehnt wird.
+    """
+    path = Path(path).expanduser()
+    if whole or path.name in ("", ".."):
+        return Path(os.path.realpath(path))
+    return Path(os.path.realpath(path.parent)) / path.name
+
+
 def _reject_symlink(path: Path, *, allow_missing_leaf: bool = False) -> None:
     """Reject link-like components so checks and writes address one object."""
     candidate = path.expanduser().absolute()
@@ -2247,6 +2296,7 @@ def _validate_client_id(client_id: str) -> str:
 
 
 def _validate_regular_input(path: Path) -> Path:
+    path = _entry_path(path)
     _reject_symlink(path)
     if not path.is_file():
         raise ValueError("Input must be an existing regular file")
@@ -2298,16 +2348,31 @@ def _validate_archive(path: Path) -> List[zipfile.ZipInfo]:
         return infos
 
 
-# Bilder, die durch eine leere Fläche ersetzt werden können. Andere Medien (EMF, WMF, TIFF,
-# HD-Foto, Video) bleiben gesperrt.
-_BLANKABLE_MEDIA = re.compile(r"(?:word|xl)/media/image\d*\.((?i:png|jpe?g|gif|bmp|svg))")
+# Bilder, die durch eine leere Fläche ersetzt werden können. Andere Medien (HD-Foto, Video, Ton)
+# bleiben gesperrt.
+_BLANKABLE_MEDIA = re.compile(r"(?:word|xl)/media/image\d*\.((?i:png|jpe?g|gif|bmp|svg|emf|wmf|tiff?))")
 _BLANK_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4zwAAAgEBADK6K5IAAAAASUVORK5CYII=")
 _BLANK_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+# EMF, WMF und TIFF bekommen ein leeres Bild im eigenen Format, damit Endung und Inhalt zusammenpassen.
+# EMF: Kopf (Rahmen 1 x 1 mm) und Ende-Satz, sonst nichts
+_BLANK_EMF = (struct.pack("<II4i4iIIIIHHIII2i2i", 1, 88, 0, 0, 0, 0, 0, 0, 100, 100, 0x464D4520, 0x10000, 108, 2,
+                          1, 0, 0, 0, 0, 1920, 1080, 508, 286) + struct.pack("<5I", 14, 20, 0, 16, 20))
+# WMF: platzierbarer Kopf mit Prüfsumme, Standardkopf, Ende-Satz
+_WMF_PLACEABLE = struct.pack("<IH4hHI", 0x9AC6CDD7, 0, 0, 0, 1, 1, 1440, 0)
+_BLANK_WMF = (_WMF_PLACEABLE
+              + struct.pack("<H", reduce(xor, struct.unpack("<10H", _WMF_PLACEABLE)))
+              + struct.pack("<HHHIHIH", 1, 9, 0x300, 12, 0, 3, 0) + struct.pack("<IH", 3, 0))
+# TIFF: ein weißes Pixel, acht Angaben (Breite, Höhe, Tiefe, Kompression, Farbraum, Lage, Zeilen, Länge)
+_BLANK_TIFF = (b"II*\0" + struct.pack("<IH", 8, 8)
+               + b"".join(struct.pack("<HHII", tag, 4, 1, value) for tag, value in (
+                   (256, 1), (257, 1), (258, 8), (259, 1), (262, 1), (273, 110), (278, 1), (279, 1)))
+               + struct.pack("<I", 0) + b"\xff")
+_BLANKS = {"svg": _BLANK_SVG, "emf": _BLANK_EMF, "wmf": _BLANK_WMF, "tif": _BLANK_TIFF, "tiff": _BLANK_TIFF}
 # Bildbeschreibung (Alternativtext, Dateiname) an Zeichnungs- und VML-Elementen
 _PICTURE_TAG = re.compile(
-    rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
-_PICTURE_ATTR = re.compile(rb"""(\s(?:descr|title|alt|o:title|name)=)("[^"]*"|'[^']*')""")
+    rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata|hlinkClick|hlinkHover)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
+_PICTURE_ATTR = re.compile(rb"""(\s(?:descr|title|alt|o:title|name|tooltip)=)("[^"]*"|'[^']*')""")
 
 
 def _blocked_package_reason(path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None) -> str:
@@ -2345,7 +2410,7 @@ def _blank_package_images(path: Path, trusted_media_hashes: Optional[FrozenSet[s
             match = _BLANKABLE_MEDIA.fullmatch(info.filename)
             if match and not (trusted_media_hashes and hashlib.sha256(
                     archive.read(info)).hexdigest() in trusted_media_hashes):
-                blank[info.filename] = _BLANK_SVG if match.group(1).lower() == "svg" else _BLANK_PNG
+                blank[info.filename] = _BLANKS.get(match.group(1).lower(), _BLANK_PNG)
     if not blank:
         return 0
 
@@ -2460,41 +2525,66 @@ def _extract_ooxml_package_text(path: Path) -> str:
 
 
 def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tuple[bytes, int]:
+    """Ersetzt in Texten und Attributwerten; ohne Treffer bleibt der Teil Byte für Byte erhalten.
+
+    minidom statt ElementTree: Es behält Präfixe und Namensraum-Deklarationen, auch die nur in
+    mc:Ignorable oder xsi:type genannten. Ohne sie öffnet Word die Datei nicht.
+    """
     try:
-        root = ElementTree.fromstring(data)
-    except ElementTree.ParseError:
+        document = minidom.parseString(data)
+    except ExpatError:
         decoded = data.decode("utf-8", errors="strict")
         replaced, count = _replace_mapped_text(decoded, replacements)
-        return replaced.encode("utf-8"), count
+        return (replaced.encode("utf-8") if count else data), count
+
+    nodes, pending = [], [document]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        pending.extend(reversed(node.childNodes))
+    elements = [node for node in nodes if node.nodeType == node.ELEMENT_NODE]
+    texts = (document.TEXT_NODE, document.CDATA_SECTION_NODE)
+    # Kommentare liest niemand: sie werden entfernt, auch wenn sonst nichts zu ersetzen ist
+    notes = [node for node in nodes
+             if node.nodeType in (node.COMMENT_NODE, node.PROCESSING_INSTRUCTION_NODE)]
+    for node in notes:
+        node.parentNode.removeChild(node)
 
     count = 0
     # Word commonly divides one visible name over several runs. Collapse only
     # paragraph text nodes when a mapped value crosses those run boundaries.
-    for paragraph in [elem for elem in root.iter() if elem.tag.rsplit("}", 1)[-1] == "p"]:
-        text_nodes = [elem for elem in paragraph.iter() if elem.tag.rsplit("}", 1)[-1] == "t"]
-        if not text_nodes:
+    for paragraph in [elem for elem in elements if elem.tagName.rsplit(":", 1)[-1] == "p"]:
+        runs, pending = [], [paragraph]
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed([c for c in node.childNodes if c.nodeType == c.ELEMENT_NODE]))
+            if node.tagName.rsplit(":", 1)[-1] == "t":
+                runs.append([c for c in node.childNodes if c.nodeType in texts])
+        parts = [c for run in runs for c in run]
+        if not parts:
             continue
-        joined = "".join(elem.text or "" for elem in text_nodes)
-        replaced, occurrences = _replace_mapped_text(joined, replacements)
+        replaced, occurrences = _replace_mapped_text("".join(c.data for c in parts), replacements)
         if occurrences:
-            text_nodes[0].text = replaced
-            for node in text_nodes[1:]:
-                node.text = ""
+            parts[0].data = replaced
+            for part in parts[1:]:
+                part.data = ""
             count += occurrences
 
-    for elem in root.iter():
-        if elem.text:
-            elem.text, occurrences = _replace_mapped_text(elem.text, replacements)
+    for node in nodes:
+        if node.nodeType in texts:
+            node.data, occurrences = _replace_mapped_text(node.data, replacements)
             count += occurrences
-        if elem.tail:
-            elem.tail, occurrences = _replace_mapped_text(elem.tail, replacements)
-            count += occurrences
-        for key, value in list(elem.attrib.items()):
+    for elem in elements:
+        for key, value in list(elem.attributes.items()):
+            if key == "xmlns" or key.startswith("xmlns:"):
+                continue
             replaced, occurrences = _replace_mapped_text(value, replacements)
             if occurrences:
-                elem.attrib[key] = replaced
+                elem.setAttribute(key, replaced)
                 count += occurrences
-    return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True), count
+    if not count and not notes:
+        return data, 0
+    return document.toxml(encoding="utf-8", standalone=document.standalone), count
 
 
 def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> int:
@@ -2525,27 +2615,40 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
     return count
 
 
+_FUNCTION_LOCAL_PARTS = frozenset({"info", "poststelle", "sekretariat", "kontakt", "mail", "service"})
 _NOT_A_NAME_PART = frozenset({"frau", "herr", "dr", "prof", "med", "von", "van", "der", "den", "zu"})
 # Grenze eines Namens im Dateinamen: alles ausser Buchstaben ("_", "-", ".", Ziffern) und der Wechsel klein -> gross
 _CAMEL = r"(?-i:(?<=[a-zäöüß])(?=[A-ZÄÖÜ]))"
 
 
-def _replace_names_in_filename(name: str, profile: AnonymProfile) -> str:
-    """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss."""
+def _replace_names_in_filename(name: str, profile: AnonymProfile, *, anywhere: bool = True,
+                               short_hits: Optional[set] = None) -> str:
+    """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss.
+
+    Mit anywhere zählen eingetragene Namen ab fünf Buchstaben auch mitten in einem Wort ("aktekranewitter").
+    Kürzere und nur erkannte Namen (Platzhalter), die nur mitten in einem Wort stecken, bleiben stehen und landen in
+    short_hits.
+    """
     def spelling(word: str) -> str:
         pattern = re.escape(word.lower())
         for umlaut, written in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
-            pattern = re.sub(f"{umlaut}|{written}", f"(?:{umlaut}|{written})", pattern)
+            bare = {"ä": "|a", "ö": "|o", "ü": "|u"}.get(umlaut, "") if umlaut in word.lower() else ""
+            pattern = re.sub(f"{umlaut}|{written}", f"(?:{umlaut}|{written}{bare})", pattern)
         return pattern
 
     forms: Dict[str, str] = {}
+    long_forms, short_forms = set(), set()
     for old, new in profile.mappings.get("names", {}).items():
+        entered = not re.fullmatch(r"\[[A-Z_]+_\d+_ANON\]", new)
         words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", old))
         parts = [word for word in words if len(word) >= 3 and word.lower() not in _NOT_A_NAME_PART]
         if words:
-            forms[r"[\W\d_]*".join(map(spelling, words))] = new
+            form = r"[\W\d_]*".join(map(spelling, words))
+            forms[form] = new
+            (long_forms if entered and len("".join(words)) >= 5 else short_forms).add(form)
         for part in parts if len(words) > 1 else []:
             forms.setdefault(spelling(part), new)
+            (long_forms if entered and len(part) >= 5 else short_forms).add(spelling(part))
 
     name = unicodedata.normalize("NFC", name)
     held: List[str] = []
@@ -2556,7 +2659,11 @@ def _replace_names_in_filename(name: str, profile: AnonymProfile) -> str:
 
     for form, new in sorted(forms.items(), key=lambda item: len(item[0]), reverse=True):
         pattern = rf"(?:(?<![^\W\d_])|{_CAMEL})(?:{form})(?=s?(?:(?![^\W\d_])|{_CAMEL}))"
+        if anywhere and form in long_forms:
+            pattern = form
         name = re.sub(pattern, lambda match, new=new: hold(new), name, flags=re.IGNORECASE)
+    if short_hits is not None:
+        short_hits.update(form for form in short_forms if re.search(form, name, flags=re.IGNORECASE))
     return re.sub("\0(\\d+)\0", lambda match: held[int(match.group(1))], name)
 
 
@@ -2566,6 +2673,30 @@ def _safe_file_name(name: str, profile: AnonymProfile) -> str:
     stem = _replace_names_in_filename(path.stem, profile)
     safe = _replace_mapped_text(stem + path.suffix, _collect_replacements(profile))[0]
     return name if safe == path.name else safe  # ohne Fund bleibt die Schreibweise der Platte
+
+
+def _restore_unchanged_parts(original: bytes, path: Path) -> None:
+    """python-docx schreibt jeden XML-Teil neu. Wo sich am Inhalt nichts geändert hat, kommen die alten Bytes zurück."""
+    def same(before: bytes, after: bytes) -> bool:
+        try:  # mit Kommentaren: ein entfernter Kommentar ist eine Änderung
+            return (_canonicalize(before, with_comments=True)
+                    == _canonicalize(after, with_comments=True))
+        except (ElementTree.ParseError, ValueError):
+            return False
+
+    with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(path) as current:
+        old = set(source.namelist())
+        parts = []
+        for info in current.infolist():
+            data = current.read(info)
+            if info.filename in old and info.filename.casefold().endswith((".xml", ".rels", ".vml")):
+                before = source.read(info.filename)
+                if before != data and same(before, data):
+                    data = before
+            parts.append((info, data))
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as target:
+        for info, data in parts:
+            target.writestr(info, data)
 
 
 def _anonymize_relative_path(relative_path: Path, profile: AnonymProfile) -> Path:
@@ -2688,6 +2819,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
         "mappings": profile.mappings,
         "created": profile.created or datetime.now().isoformat(),
         "word_names": profile.word_names,
+        "restore_paths": profile.restore_paths,
         "whitelist": profile.whitelist or []
     }
     plaintext = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
@@ -2699,7 +2831,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     encrypted = fernet.encrypt(plaintext)
 
     # Speichern: Salt (16 Bytes fest) + verschlüsselte Daten
-    path = Path(output_path).expanduser()
+    path = _entry_path(output_path)
     if _is_cloud_path(path):
         raise ValueError("Neue Schlüssel dürfen nicht in einem synchronisierten Ordner liegen (z. B. OneDrive). "
                          "Nächster Schritt: einen lokalen Ordner wählen.")
@@ -2744,7 +2876,7 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
 
-    path = Path(key_path).expanduser()
+    path = _entry_path(key_path)
     if _is_cloud_path(path) and not ALLOW_SYNCED_KEY_READ:
         raise ValueError("Dieser Schlüssel liegt in einem synchronisierten Ordner. "
                          "Nächster Schritt: die Datei in einen lokalen Ordner verschieben.")
@@ -2785,6 +2917,7 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
         version=data.get("version", 1),
         whitelist=data.get("whitelist", []),
         word_names=data.get("word_names", []),
+        restore_paths=data.get("restore_paths", {}),
     )
 
 
@@ -3729,6 +3862,7 @@ class DocumentAnonymizer:
             confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
+        ner_names += _joined_overlaps([*ner_names, *found["table_row_names"]], text)
         found["ner_person_names"] = ner_names
         rejected.update(_split_off_surnames(ner_names, text))
         rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
@@ -3741,6 +3875,15 @@ class DocumentAnonymizer:
                     "sensitive_lines", "domains", "ocr_emails", "phones"):
             for value in contextual.get(key, []):
                 _append_unique(found[key], value)
+
+        # Ein Treffer, an dem Markup haengt ("Anna Schule</li"), faellt unten weg: Sein Textanfang muss zum Pruefen
+        # bleiben, wenn darin ein Wort steht, das kein brauchbarer Treffer ersetzt.
+        usable = [name for name in [*found["ner_person_names"], *found["table_row_names"]] if "<" not in name]
+        covered = {word for name in usable for word in name.split()}
+        for value in [*found["ner_person_names"], *found["ner_review_only"]]:
+            head = value.split("<")[0].strip()
+            if head != value and set(head.split()) - covered:
+                _append_unique(found["ner_review_only"], head)
 
         for key in ("table_row_names", "ner_person_names", "ner_review_only", "institutions"):
             # HTML-Teile werden mit Markup gescannt; der sichtbare Text folgt ohne Tags noch einmal.
@@ -4097,7 +4240,7 @@ class DocumentAnonymizer:
         suffix = path.suffix.lower()
         if not path.is_file():
             raise FileNotFoundError(f"Eingabedatei fehlt: {path.name}")
-        _validate_regular_input(path)
+        path = _validate_regular_input(path)  # ab hier nur noch der aufgelöste Pfad
         if suffix in (".docx", ".xlsx") and zipfile.is_zipfile(path):
             _validate_archive(path)
         text = ""
@@ -4205,9 +4348,11 @@ class DocumentAnonymizer:
         Returns:
             Aggregierte gefundene Daten {"phones": [...], "emails": [...], "addresses": [...]}
         """
-        src = Path(folder)
+        src = _entry_path(folder, whole=True)
         supported = {".docx", ".doc", ".txt", ".md", ".pdf", ".xlsx", ".xls", ".eml", ".msg"}
-        filepaths = [f for f in src.rglob("*") if f.is_file() and f.suffix.lower() in supported]
+        filepaths = [f for f in src.rglob("*") if f.is_file() and f.suffix.lower() in supported
+                     # Eine Verknüpfung in der Akte, die nach außen zeigt, wird nicht gelesen.
+                     and _is_relative_to(Path(os.path.realpath(f)), src)]
         return self.scan_files_for_sensitive_data(filepaths, known_names=known_names, manual_terms=manual_terms, whitelist=whitelist)
 
     def scan_files_for_sensitive_data(self, filepaths: List[Path], *, known_names: Iterable[str] | None = None,
@@ -4311,6 +4456,7 @@ class DocumentAnonymizer:
     def anonymize_file_with_output(
         self, filepath: str, profile: AnonymProfile, *, rename: bool = True
     ) -> Tuple[bool, int, Optional[Path]]:
+        filepath = str(_entry_path(filepath))
         try:
             result = self._anonymize_checked(filepath, profile, rename=rename)
         except BaseException:
@@ -4320,6 +4466,7 @@ class DocumentAnonymizer:
                 logger.error("Eine abgelehnte Arbeitskopie konnte nicht gelöscht werden.")
             raise
         if not result[0]:
+            self.rejection_reason = self.rejection_reason or "Die Datei konnte nicht sicher anonymisiert werden"
             try:
                 self._discard_rejected(Path(filepath))
             except OSError as exc:
@@ -4355,15 +4502,28 @@ class DocumentAnonymizer:
         try:
             source = _validate_regular_input(source)
         except (OSError, ValueError):
-            self.rejection_reason = "Die Datei fehlt oder ist keine gewöhnliche Datei"
+            self.rejection_reason = ("Die Datei ist eine Verknüpfung und wird nicht verfolgt" if _is_link_like(source)
+                                     else "Die Datei fehlt, ist zu groß oder ist keine gewöhnliche Datei")
             return False, 0, None
         reason = _unread_content_reason(source) or self._package_reason(source)
         if reason:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             self.rejection_reason = reason
             return False, 0, None
-        return self._on_copy(source, profile, self._anonymize_work_copy,
-                             rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
+        self._review_count = 0
+        result = self._on_copy(source, profile, self._anonymize_work_copy,
+                               rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
+        if result[0]:
+            self._review_count += self._report_short_names(source.stem, profile)
+        return result
+
+    @staticmethod
+    def _report_short_names(name: str, profile: AnonymProfile) -> int:
+        hits: set = set()
+        _replace_names_in_filename(name, profile, short_hits=hits)
+        if hits:
+            logger.warning("%d kurze Namen stecken noch in einem Datei- oder Ordnernamen; bitte prüfen.", len(hits))
+        return len(hits)
 
     @staticmethod
     def _on_copy(source: Path, profile: AnonymProfile, process, rename=None) -> Tuple[bool, int, Optional[Path]]:
@@ -4478,6 +4638,7 @@ class DocumentAnonymizer:
 
     def _apply_profile_in_place(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:
         extra = 0
+        original = path.read_bytes() if path.suffix.lower() == ".docx" else None
         if path.suffix.lower() in (".docx", ".xlsx"):
             # Kommentare, Eigenschaften, Diagramme: vorher zählen, der Lauf über den Fließtext zählt sie nicht.
             if not self.keep_images and not self._package_reason(path):
@@ -4490,6 +4651,8 @@ class DocumentAnonymizer:
             # Vor dem Fließtext, weil dessen Schlusskontrolle das ganze Paket liest.
             _sanitize_ooxml_package(path, self._sorted_replacements(profile))
         success, count = self._apply_to_body(path, profile)
+        if success and original is not None:
+            _restore_unchanged_parts(original, path)
         return success, count + extra
 
     def _apply_to_body(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:
@@ -4530,20 +4693,22 @@ class DocumentAnonymizer:
         if not isinstance(password, str) or len(password) < 12:
             raise ValueError(_SHORT_PASSWORD)
         result = AnonymResult()
-        src = Path(folder)
+        src = _entry_path(folder, whole=True)
         if output_folder:
             dest = Path(output_folder)
         else:
             anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
             dest = (self.clients_dir or anon_home / "klienten") / _validate_client_id(profile.client_id)
 
+        dest = _entry_path(dest)
         _reject_symlink(src)
         if not src.is_dir():
-            raise ValueError("Source folder must be an existing directory")
+            raise ValueError("Der Quellordner fehlt oder ist kein Ordner. Nächster Schritt: einen vorhandenen wählen.")
         source_root = src.resolve(strict=True)
-        destination = dest.expanduser().resolve(strict=False)
+        destination = dest.resolve(strict=False)
         if (_residual_originals(str(destination), _collect_replacements(profile))
-                or _replace_names_in_filename(str(destination), profile) != unicodedata.normalize("NFC", str(destination))):
+                or _replace_names_in_filename(str(destination), profile, anywhere=False)
+                != unicodedata.normalize("NFC", str(destination))):
             raise ValueError("Der Pfad des Ausgabeordners enthält einen Namen. Nächster Schritt: einen Ordner ohne Namen wählen.")
         if destination == source_root or _is_relative_to(destination, source_root):
             raise ValueError("Quell- und Ausgabeordner dürfen nicht ineinander liegen. Nächster Schritt: einen getrennten Ordner wählen.")
@@ -4597,6 +4762,7 @@ class DocumentAnonymizer:
             staging = Path(staging_dir).resolve() / "publish"
             staging.mkdir()
             claimed: Dict[str, str] = {}
+            restore_paths: Dict[str, str] = {}
             for index, filepath in enumerate(files, start=1):
                 self._progress.current_file = f"file-{index}"
                 self._progress.processed_files += 1
@@ -4620,11 +4786,16 @@ class DocumentAnonymizer:
                     success, count, output = self.anonymize_file_with_output(str(raw), profile)
                     if not success or output is None:
                         raise ValueError("no verified output")
-                    shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
+                    target = converted_output_name(staged) if output != raw else staged
+                    shutil.move(str(output), target)
+                    original = converted_output_name(filepath) if output != raw else filepath
+                    restore_paths[unicodedata.normalize("NFC", target.relative_to(staging).as_posix())] = (
+                        original.relative_to(source_root).as_posix())
                     result.anonymized_files += 1
                     result.replacements_total += count
-                    if self._review_count:
-                        result.review_names[f"file-{index}"] = self._review_count
+                    review = self._review_count + self._report_short_names(str(relative.with_suffix("")), profile)
+                    if review:
+                        result.review_names[f"file-{index}"] = review
                     if self._removed_images:
                         result.removed_images[f"file-{index}"] = self._removed_images
                 except ArtifactCleanupError:
@@ -4641,6 +4812,9 @@ class DocumentAnonymizer:
                 self._progress.status = "error"
                 return result
 
+            for new, old in restore_paths.items():
+                # Zwei Läufe mit demselben neuen Namen für Verschiedenes: nicht raten ("" = unbekannt).
+                profile.restore_paths[new] = old if profile.restore_paths.get(new, old) == old else ""
             encrypt_key_file(profile, str(get_key_path(profile.client_id)), password)
             profil_info = {
                 "client_id": profile.client_id,
@@ -5268,15 +5442,19 @@ class DocumentDeanonymizer:
             if category == "dates":  # Datumsvarianten mit gleicher Tarnform: Hauptform (erste) gewinnt
                 reverse_profile.mappings[category] = {v: k for k, v in reversed(list(mapping.items()))}
 
+        self.rejection_reason = ""
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
         anon.keep_images = True
         try:
             source = _validate_regular_input(Path(filepath))
         except (OSError, ValueError):
+            self.rejection_reason = "Die Datei fehlt, ist eine Verknüpfung oder keine gewöhnliche Datei"
             return False, 0
         success, count, _output = anon._on_copy(source, reverse_profile, lambda work, p: (
             anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)))
+        if not success:
+            self.rejection_reason = "Die Datei konnte nicht zurückgesetzt werden"
         return success, count
 
     def deanonymize_folder(
@@ -5305,8 +5483,8 @@ class DocumentDeanonymizer:
         profile = decrypt_key_file(schluessel_path, password)
 
         result = AnonymResult()
-        src = Path(folder)
-        dest = Path(output_folder)
+        src = _entry_path(folder, whole=True)
+        dest = _entry_path(output_folder)
         _reject_symlink(src)
         if not src.is_dir():
             raise ValueError("Source folder must be an existing directory")
@@ -5321,11 +5499,12 @@ class DocumentDeanonymizer:
             raise ValueError("Destination must be absent or empty")
 
         # Dateien kopieren und de-anonymisieren
-        deanon_suffixes = {".docx", ".txt", ".md", ".eml"}
+        deanon_suffixes = {".docx", ".xlsx", ".txt", ".md", ".eml"}
         copy_only_suffixes = {".pdf"}
         all_suffixes = deanon_suffixes | copy_only_suffixes
 
         files: List[Path] = []
+        unhandled: List[str] = []  # kommen nicht in den Zielordner und werden deshalb genannt
         for root, directories, names in os.walk(source_root, followlinks=False):
             root_path = Path(root)
             for directory in list(directories):
@@ -5334,12 +5513,12 @@ class DocumentDeanonymizer:
                     directories.remove(directory)
             for name in names:
                 candidate = root_path / name
-                if name.startswith("."):
-                    continue
                 if _is_link_like(candidate):
                     result.errors.append("link-like file")
-                elif candidate.suffix.lower() in all_suffixes:
+                elif candidate.suffix.lower() in all_suffixes and not name.startswith("."):
                     files.append(candidate)
+                elif name.casefold() not in (".ds_store", "thumbs.db", "desktop.ini", ".profil.json"):  # letzteres legt der Lauf selbst an
+                    unhandled.append(candidate.relative_to(source_root).as_posix())
 
         reverse_profile = AnonymProfile(
             client_id=profile.client_id,
@@ -5356,7 +5535,14 @@ class DocumentDeanonymizer:
             for index, filepath in enumerate(files, start=1):
                 result.processed_files += 1
                 try:
-                    rel = _anonymize_relative_path(filepath.relative_to(source_root), reverse_profile)
+                    current = filepath.relative_to(source_root)
+                    old = profile.restore_paths.get(unicodedata.normalize("NFC", current.as_posix()))
+                    if old and _stays_inside(staging, old):
+                        rel = Path(old)
+                    else:
+                        rel = _anonymize_relative_path(current, reverse_profile)
+                        if profile.restore_paths:  # umbenannt oder neu dazugekommen
+                            result.review_names[f"file-{index}"] = 1
                     if rel in seen:
                         raise ValueError("restored path collision")
                     seen.add(rel)
@@ -5382,6 +5568,11 @@ class DocumentDeanonymizer:
                 result.errors.append("No restored output was published because validation failed")
                 return result
             _publish_tree_atomically(staging, dest)
+
+        # Erst nach der Veröffentlichung: Ein fremdes Format hält die übrigen Dateien nicht zurück.
+        for name in sorted(unhandled):
+            result.skipped_files += 1
+            result.errors.append(f"nicht übernommen (Format wird nicht zurückgesetzt): {name}")
 
         return result
 
@@ -5505,6 +5696,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"Verarbeitet: {result.processed_files}; "
             f"wiederhergestellt: {result.anonymized_files}; Fehler: {len(result.errors)}"
         )
+        if result.review_names:
+            print(f"Dateinamen zum Prüfen (nicht in der Zuordnung): {len(result.review_names)}")
+
+
+        for error in result.errors:  # Dateinamen des anonymisierten Ordners, also Tarnnamen
+            print(f"  {error}")
         return 0 if not result.errors else 1
 
     return 2
