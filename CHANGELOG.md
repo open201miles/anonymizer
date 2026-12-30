@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Nicht eingetragene Namen in Großbuchstaben („Anwesend: OTTILIE KRANEWITTER“) blieben still stehen. Sie kommen jetzt auf
+  die Prüfliste (ersetzt wird nichts). Mehrteilige Überschriften in Großbuchstaben stehen dort ebenfalls.
 - Weiches Trennzeichen und Zeichen ohne Breite mitten im Namen ließen ihn stehen. Für den Abgleich zählen sie nicht mehr;
   nach dem Rücktausch steht der Name ohne sie da, der übrige Text bleibt zeichengenau.
 - DOCX: Eine über mehrere Läufe geteilte Feldanweisung mit einem Namen blieb unbemerkt; die Rest-Prüfung liest sie am Stück.
