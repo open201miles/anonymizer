@@ -1,4 +1,6 @@
 """Eingetragene Namen in Datei-/Ordnernamen und Amtsadressen (erfundene Namen)."""
+
+from pathlib import Path
 import pytest
 
 import anonymizer_modul.core as core
@@ -37,7 +39,7 @@ def test_without_a_returned_path_the_file_is_refused(tmp_path, anonymizer, profi
     assert anonymizer.rejection_reason and list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("name", ["Bericht.txt", "Kranewitterhof.txt", "2024-03-04_Protokoll.txt"])
+@pytest.mark.parametrize("name", ["Bericht.txt", "Ahornhof.txt", "2024-03-04_Protokoll.txt"])
 def test_other_file_names_stay(profile, name):
     assert core._replace_names_in_filename(name, profile) == name
 
@@ -67,3 +69,35 @@ def test_official_address_with_a_name_is_replaced(tmp_path, anonymizer, profile,
 
     assert success
     assert (address not in output.read_text(encoding="utf-8")) is replaced
+
+
+@pytest.mark.parametrize("surname,name", [
+    ("Kranewitter", "JKranewitter"), ("Kranewitter", "aktekranewitter"), ("Kranewitter", "kranewitterakte"),
+    ("Kranewitter", "KRANEWITTERBericht"), ("Kranewitter", "Kranewitterschen"), ("Müller", "aktemuller"),
+])
+def test_long_name_is_replaced_inside_a_word(surname, name):
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(f"Ottilie {surname}", "01.02.2016")
+    safe = core._replace_names_in_filename(name, profile)
+    assert surname.lower() not in safe.lower() and "muller" not in safe.lower() and safe != name
+
+
+def test_short_name_inside_a_word_is_only_reported(tmp_path: Path, caplog):
+    service = core.DocumentAnonymizer(require_ner=False)
+    profile = service.create_profile("Ida Ott", "01.02.2016")
+    source = tmp_path / "protokott.txt"
+    source.write_text("Text", encoding="utf-8")
+    success, _count, output = service.anonymize_file_with_output(str(source), profile)
+    assert success and output.name == "protokott.txt"
+    assert service._review_count == 1 and "kurze Namen" in caplog.text
+
+
+@pytest.mark.parametrize("surname", ["Post", "Info", "Stelle", "Mail"])
+def test_function_address_stays_even_if_a_surname_is_inside(surname):
+    text = ("info@jugendamt.example poststelle@jugendamt.example sekretariat@jugendamt.example "
+            "kontakt@jugendamt.example mail@jugendamt.example service@jugendamt.example")
+    assert core._find_sensitive_emails(text, [], [], trusted_names=[f"Ottilie {surname}"]) == []
+
+
+def test_function_word_plus_a_name_is_still_replaced():
+    email = "info.kranewitter@jugendamt.example"
+    assert core._find_sensitive_emails(email, [], [], trusted_names=["Ottilie Kranewitter"]) == [email]

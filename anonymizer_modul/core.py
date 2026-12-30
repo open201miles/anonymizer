@@ -1880,12 +1880,68 @@ def _without_report_words(candidate: str) -> str:
     names = [i for i in range(0, len(tokens), 2)
              if tokens[i].strip(".,;:!?()[]{}\"'-").lower() not in _REPORT_WORDS]
     if not names:
-        return candidate.strip()
+        return ""  # "Logopaedie" allein ist kein Name; eingetragene Namen ersetzt das Profil
     first, last = names[0], names[-1]
     apart = all(len(gap) > 1 or gap != " " for gap in (tokens[first - 1:first] + tokens[last + 1:last + 2]))
     if first == last and not apart:
         return candidate.strip()
     return "".join(tokens[first:last + 1])
+
+
+# Ein einzelner Zeilenumbruch oder Spaltenabstand zwischen zwei Woertern; eine Leerzeile bleibt Grenze
+_FLOW = re.compile("(?<=\\S)(?:[ \\t\\u00a0]*\\r?\\n[ \\t\\u00a0]*|[ \\t\\u00a0]+)(?=\\S)")
+
+
+def _from_flowing_reading(name: str, text: str) -> str:
+    """Ein Treffer der fliessenden Lesart, am Umbruch im Original geprueft; "" verwirft ihn."""
+    source = re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", text)
+    if not source:
+        return name
+    segments = [line.strip() for line in source.group(0).splitlines()]
+    if len(segments) > 1 and set(segments) <= {line.strip() for line in text.splitlines()}:
+        return ""  # Zellen untereinander ("Name", "Telefon"), kein weicher Umbruch
+    return " ".join(_without_report_words(source.group(0)).split())
+
+
+# Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
+_SPLIT_GAP = r"(?:[ \t\u00a0]*(?:<[^>\n]*>[ \t\u00a0]*)+|\t|[ \u00a0]{2,})"
+
+
+def _split_off_surnames(names: List[str], text: str) -> List[str]:
+    """Nachnamen, die nur ein Tag oder eine Spalte vom Vornamen trennt: zum Pruefen nennen.
+
+    Ersetzt wird ueber ein Tag hinweg nie; ohne diesen Hinweis bliebe der Nachname wortlos stehen.
+    """
+    pairs = {(name.split()[0], name.split()[-1] if " " in name else r"[A-ZÄÖÜ][\w-]+") for name in names}
+    return [found.group(1) for first, last in pairs for found in re.finditer(
+        rf"(?<!\w){re.escape(first)}{_SPLIT_GAP}({last if last.startswith('[') else re.escape(last)})(?!\w)", text)]
+
+
+_SEGMENT = re.compile(r"<[^>\n]*>|[\r\n\t|,;.!?()]+|[ \u00a0]{2,}")
+_NAME_SHAPED = re.compile(r"(?:(?:[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?|von|van|de|zu)(?:[ \u00a0]|$)){1,3}")
+
+
+def _name_suspects(text: str, names: Iterable[str]) -> List[str]:
+    """Zeilen, Zellen und Spalten, die wie ein Name aussehen und neben einem Namen stehen: zum Pruefen nennen.
+
+    Ohne Satz drumherum findet das Modell oft nichts. Ein Nachbar eines Namens aus ein bis drei grossen Woertern
+    ist dann womoeglich die naechste Person oder der Rest desselben Namens.
+    """
+    names = set(names)
+    firsts = DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+    known = {word for name in names for word in name.split() if word[:1].isupper()} - {"Frau", "Herr", "Dr.", "Prof."}
+    segments = [part.strip() for part in _SEGMENT.split(text) if part.strip()]
+    firsts |= {name.split()[0].lower() for name in names if len(name.split()) > 1}
+    named = [any(word in known or word.lower() in firsts for word in part.split()) for part in segments]
+    found = []
+    for index, part in enumerate(segments):
+        if part in names or not any(named[max(index - 1, 0):index + 2]) or not _NAME_SHAPED.fullmatch(part):
+            continue
+        # Direkt hinter einem Vornamen kann auch "Schule" oder "Familie" der Nachname sein
+        after_first_name = index > 0 and segments[index - 1].split()[-1].lower() in firsts
+        if after_first_name or not all(word.lower() in _REPORT_WORDS | _NER_COMMON_WORDS for word in part.split()):
+            found.append(part)
+    return found
 
 
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
@@ -2033,7 +2089,8 @@ def _find_sensitive_emails(text: str, known_names: Iterable[str], whitelist: Ite
             # Funktionsadressen (info@, poststelle@) bleiben; steht ein eingetragener Name davor, nicht.
             words = re.findall(r"[a-z]+", normalize(local))
             parts = trusted_parts - _NOT_A_NAME_PART
-            if email not in found and (parts.intersection(words) or any(
+            # "Post" steckt in poststelle@, "Info" in info@: Eine reine Funktionsadresse bleibt
+            if email not in found and not set(words) <= _FUNCTION_LOCAL_PARTS and (parts.intersection(words) or any(
                     len(part) >= 4 and part in "".join(words) for part in parts)):
                 found.append(email)
             continue
@@ -2420,27 +2477,38 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
     return count
 
 
+_FUNCTION_LOCAL_PARTS = frozenset({"info", "poststelle", "sekretariat", "kontakt", "mail", "service"})
 _NOT_A_NAME_PART = frozenset({"frau", "herr", "dr", "prof", "med", "von", "van", "der", "den", "zu"})
 # Grenze eines Namens im Dateinamen: alles ausser Buchstaben ("_", "-", ".", Ziffern) und der Wechsel klein -> gross
 _CAMEL = r"(?-i:(?<=[a-zäöüß])(?=[A-ZÄÖÜ]))"
 
 
-def _replace_names_in_filename(name: str, profile: AnonymProfile) -> str:
-    """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss."""
+def _replace_names_in_filename(name: str, profile: AnonymProfile, *, anywhere: bool = True,
+                               short_hits: Optional[set] = None) -> str:
+    """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss.
+
+    Mit anywhere zählen Namen ab fünf Buchstaben auch mitten in einem Wort ("aktekranewitter"). Kürzere, die nur
+    mitten in einem Wort stecken, bleiben stehen und landen in short_hits.
+    """
     def spelling(word: str) -> str:
         pattern = re.escape(word.lower())
         for umlaut, written in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
-            pattern = re.sub(f"{umlaut}|{written}", f"(?:{umlaut}|{written})", pattern)
+            bare = {"ä": "|a", "ö": "|o", "ü": "|u"}.get(umlaut, "") if umlaut in word.lower() else ""
+            pattern = re.sub(f"{umlaut}|{written}", f"(?:{umlaut}|{written}{bare})", pattern)
         return pattern
 
     forms: Dict[str, str] = {}
+    long_forms, short_forms = set(), set()
     for old, new in profile.mappings.get("names", {}).items():
         words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", old))
         parts = [word for word in words if len(word) >= 3 and word.lower() not in _NOT_A_NAME_PART]
         if words:
-            forms[r"[\W\d_]*".join(map(spelling, words))] = new
+            form = r"[\W\d_]*".join(map(spelling, words))
+            forms[form] = new
+            (long_forms if len("".join(words)) >= 5 else short_forms).add(form)
         for part in parts if len(words) > 1 else []:
             forms.setdefault(spelling(part), new)
+            (long_forms if len(part) >= 5 else short_forms).add(spelling(part))
 
     name = unicodedata.normalize("NFC", name)
     held: List[str] = []
@@ -2451,7 +2519,11 @@ def _replace_names_in_filename(name: str, profile: AnonymProfile) -> str:
 
     for form, new in sorted(forms.items(), key=lambda item: len(item[0]), reverse=True):
         pattern = rf"(?:(?<![^\W\d_])|{_CAMEL})(?:{form})(?=s?(?:(?![^\W\d_])|{_CAMEL}))"
+        if anywhere and form in long_forms:
+            pattern = form
         name = re.sub(pattern, lambda match, new=new: hold(new), name, flags=re.IGNORECASE)
+    if short_hits is not None:
+        short_hits.update(form for form in short_forms if re.search(form, name, flags=re.IGNORECASE))
     return re.sub("\0(\\d+)\0", lambda match: held[int(match.group(1))], name)
 
 
@@ -3568,8 +3640,21 @@ class DocumentAnonymizer:
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
         rejected: set = set()
-        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
-                                                rejected=rejected):
+        # Zweite Lesart nur fuer die Suche: weich umbrochene Zeilen und Spalten als laufender Satz. Sie fuegt
+        # nur Treffer hinzu; die Suche im Original bleibt, wie sie ist.
+        flat = _FLOW.sub(" ", text)
+        search_text = text if flat == text else f"{text}\n\n{flat}"
+        candidates = detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
+                                             rejected=rejected)
+        if flat != text:
+            flowing = [_from_flowing_reading(name, text) for name in detect_person_names_ner(
+                flat, whitelist=allowed, fail_on_ambiguous=self.require_ner, rejected=rejected)]
+            # Ein neuer Treffer darf einen aus dem Original nur ganz enthalten. Zerschneidet er ihn oder steckt er
+            # darin, bliebe ein Rest stehen, oder der Beleg fuer die Ablehnung ginge verloren.
+            found_before = [name.split() for name in candidates]
+            candidates += [name for name in flowing if all(
+                not set(name.split()) & set(old) or f" {' '.join(old)} " in f" {name} " for old in found_before)]
+        for raw_name in dict.fromkeys(filter(None, candidates)):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
@@ -3580,10 +3665,12 @@ class DocumentAnonymizer:
                 continue
             _append_unique(ner_names, name)
         if confirm_names:
-            confirmed = _confirmed_names(ner_names, text)
+            confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
         found["ner_person_names"] = ner_names
+        rejected.update(_split_off_surnames(ner_names, text))
+        rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
         found["ner_review_only"] = sorted(rejected - set(ner_names))
         found["emails"] = _find_sensitive_emails(text, [*ner_names, *found["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms or [], found), trusted_names=known_names or [])
@@ -4181,8 +4268,20 @@ class DocumentAnonymizer:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             self.rejection_reason = reason
             return False, 0, None
-        return self._on_copy(source, profile, self._anonymize_work_copy,
-                             rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
+        self._review_count = 0
+        result = self._on_copy(source, profile, self._anonymize_work_copy,
+                               rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
+        if result[0]:
+            self._review_count += self._report_short_names(source.stem, profile)
+        return result
+
+    @staticmethod
+    def _report_short_names(name: str, profile: AnonymProfile) -> int:
+        hits: set = set()
+        _replace_names_in_filename(name, profile, short_hits=hits)
+        if hits:
+            logger.warning("%d kurze Namen stecken noch in einem Datei- oder Ordnernamen; bitte prüfen.", len(hits))
+        return len(hits)
 
     @staticmethod
     def _on_copy(source: Path, profile: AnonymProfile, process, rename=None) -> Tuple[bool, int, Optional[Path]]:
@@ -4353,7 +4452,8 @@ class DocumentAnonymizer:
         source_root = src.resolve(strict=True)
         destination = dest.expanduser().resolve(strict=False)
         if (_residual_originals(str(destination), _collect_replacements(profile))
-                or _replace_names_in_filename(str(destination), profile) != unicodedata.normalize("NFC", str(destination))):
+                or _replace_names_in_filename(str(destination), profile, anywhere=False)
+                != unicodedata.normalize("NFC", str(destination))):
             raise ValueError("Destination path contains a mapped identity")
         if destination == source_root or _is_relative_to(destination, source_root):
             raise ValueError("Destination must be outside the source tree")
@@ -4433,8 +4533,9 @@ class DocumentAnonymizer:
                     shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
                     result.anonymized_files += 1
                     result.replacements_total += count
-                    if self._review_count:
-                        result.review_names[f"file-{index}"] = self._review_count
+                    review = self._review_count + self._report_short_names(str(relative.with_suffix("")), profile)
+                    if review:
+                        result.review_names[f"file-{index}"] = review
                     if self._removed_images:
                         result.removed_images[f"file-{index}"] = self._removed_images
                 except ArtifactCleanupError:
