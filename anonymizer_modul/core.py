@@ -11,6 +11,7 @@ Abhängigkeiten: siehe pyproject.toml (cryptography, defusedxml; Extras docx, ex
 """
 
 import base64
+import contextlib
 import hashlib
 import html
 import itertools
@@ -24,9 +25,14 @@ import shutil
 import stat
 import struct
 import tempfile
+import time
 import unicodedata
 import sys
 import zipfile
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 from dataclasses import dataclass, field
 from functools import lru_cache, reduce
 from operator import xor
@@ -1996,6 +2002,14 @@ frühförderung grobmotorik heilpädagogik hilfeplan logopädie physiotherapie s
 """.split())
 
 
+def _may_be_a_name_part(word: str, text: str) -> bool:
+    """Grossgeschrieben, mindestens drei Buchstaben und kein gewoehnliches Wort aus dem Wortverzeichnis."""
+    bare = word.strip(".,;:!?()[]{}\"'")
+    return (len(bare) >= 3 and bare[0].isupper() and not _is_common_german_word(bare, text)
+            and bare.casefold() not in (_PERSON_TITLES | _DETERMINERS | _REPORT_WORDS | _NER_COMMON_WORDS
+                                        | _NER_GENERIC_ROLE_NOUNS | _CALENDAR_WORDS | {"vorname", "nachname", "name"}))
+
+
 def _without_report_words(candidate: str) -> str:
     """Schneidet Berichtswoerter von den Raendern eines Treffers ("Ottilie Kranewitter  Logopaedie").
 
@@ -2823,7 +2837,11 @@ def _restore_entry(profile: "AnonymProfile", key: str, present: set) -> Tuple[di
         best = max((len(known & set(e)) for e in entries), default=0)
         matches = {tuple(sorted(e)) for e in entries if best and len(known & set(e)) == best}
         named = dict.fromkeys(matches.pop()) if len(matches) == 1 else (named if not known else {})
-    return found, (set(named) - present) | (known - set(found))
+    restored = {(group, old.casefold()) for (group, _new), old in found.items()}
+    # Derselbe Dateiname in zwei Laeufen: das Original kann unter einem anderen Ersatz wiederhergestellt sein
+    missing = {item for item in set(named) - present
+               if not (olds.get(item) and {(item[0], old.casefold()) for old in olds[item]} <= restored)}
+    return found, missing | (known - set(found))
 
 
 _PLACEHOLDER_IN_IDENTIFIER = re.compile(r"[A-Z]+(?:_[A-Z]+)*_\d+_ANON")
@@ -2834,14 +2852,16 @@ def _still_replaced(path: Path, profile: "AnonymProfile") -> set:
     words = {word.casefold() for value in (profile.tarnname, *profile.mappings.get("names", {}).values())
              if not _PLACEHOLDER_IN_IDENTIFIER.search(value or "") for word in re.findall(r"[^\W\d_]{3,}", value or "")}
     patterns = [re.escape(w) if len(w) > 3 else rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])" for w in words]
-    covers = words | {"person_"}
 
     def cut_off(kind: str, value: str) -> bool:
         """Am Längenlimit abgeschnittener Ersatzwert ("... Tarnle", "... PERSON_0")."""
         if len(value) < _IDENTIFIER_LIMITS[kind] - 3:
             return False
-        tail = re.search(r"(person_\d*|[^\W\d_]{3,})(?:_\d+)?$", value.casefold())
-        return bool(tail) and any(word.startswith(tail.group(1).rstrip("0123456789")) for word in covers)
+        # Gross geschrieben, damit ein eigenes Blatt "... Person" nicht als Platzhalter gilt
+        if re.search(r"(?<![^\W\d_])PER(?:S(?:O(?:N(?:_\d*)?)?)?)?(?:_\d+)?$", value):
+            return True
+        tail = re.search(r"([^\W\d_]{3,})(?:_\d+)?$", value.casefold())
+        return bool(tail) and any(word.startswith(tail.group(1)) for word in words)
 
     return {value for kind, value in _identifiers(path)
             if _PLACEHOLDER_IN_IDENTIFIER.search(value) or cut_off(kind, value)
@@ -3087,6 +3107,7 @@ def _safe_file_name(name: str, profile: AnonymProfile) -> str:
 
 _REVIEW_PART_OF_NAME = "Teil eines eingetragenen Namens, hier als gewöhnliches Wort gelesen"
 _REVIEW_DETECTED = "Erkannt, aber nicht sicher ein Name; nicht ersetzt"
+_REVIEW_SPLIT = "Treffer über Zeilen oder Zellen; nur die Namensteile wurden ersetzt"
 _REVIEW_FILE_NAME = "Kurzer Name mitten in einem Datei- oder Ordnernamen"
 _REVIEW_LINK = "Pfad in einer externen Verknüpfung"
 _REVIEW_LEFT = "Name oder Namensteil bleibt stehen, auch mitten in einem Wort"
@@ -3340,13 +3361,42 @@ _KEY_IN_THE_WAY = ("Dort liegt schon eine Schlüsseldatei, die dieser Schlüssel
                    "die alte Datei vorher wegräumen.")
 
 
+@contextlib.contextmanager
+def _file_lock(path: Path, wait: float = 10.0):
+    """Sperre des Betriebssystems auf einer Nebendatei; sie faellt auch bei einem Absturz von selbst."""
+    fd = os.open(path.parent / f".{path.name}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                if os.name == "nt":
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Ein anderer Lauf speichert gerade diesen Schlüssel. "
+                                       "Nächster Schritt: warten, bis er fertig ist, und neu starten.") from None
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)  # gibt die Sperre frei
+
+
 def _may_replace_key(path: Path, profile: AnonymProfile, password: str) -> bool:
     """Nur derselbe Fall mit demselben Passwort, und nichts, was die alte Datei kennt, darf verloren gehen."""
     try:
         old = decrypt_key_file(str(path), password)
     except Exception:
         return False
-    return old.client_id == profile.client_id and set(old.restore) <= set(profile.restore) and all(
+    def kept(name: str, entry: dict) -> bool:  # "" steht fuer mehrdeutig und ersetzt den alten Wert
+        new = profile.restore.get(name)
+        return new is not None and all(
+            new.get(group, {}).get(key) in (value, "")
+            for group, values in entry.items() if isinstance(values, dict) for key, value in values.items())
+
+    return old.client_id == profile.client_id and all(kept(*item) for item in old.restore.items()) and all(
         profile.mappings.get(category, {}).get(key) == value
         for category, mapping in old.mappings.items() for key, value in mapping.items())
 
@@ -3394,28 +3444,29 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     _reject_symlink(path, allow_missing_leaf=True)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(path.parent)
-    if path.exists() and not _may_replace_key(path, profile, password):
-        raise FileExistsError(_KEY_IN_THE_WAY)
-    _clear_hidden_attribute(path)  # Falls Datei existiert und Hidden ist
+    with _file_lock(path):
+        if path.exists() and not _may_replace_key(path, profile, password):
+            raise FileExistsError(_KEY_IN_THE_WAY)
+        _clear_hidden_attribute(path)  # Falls Datei existiert und Hidden ist
 
-    temp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_BINARY"):
-        flags |= os.O_BINARY
-    fd = os.open(temp_path, flags, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(salt)  # genau 16 Bytes
-            stream.write(encrypted)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, path)
+        temp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        fd = os.open(temp_path, flags, 0o600)
         try:
-            path.chmod(0o600)
-        except OSError:
-            pass
-    finally:
-        temp_path.unlink(missing_ok=True)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(salt)  # genau 16 Bytes
+                stream.write(encrypted)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, path)
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     # Hidden-Attribut setzen (Schutz vor versehentlichem Zugriff)
     _set_hidden_attribute(path)
@@ -4563,14 +4614,16 @@ class DocumentAnonymizer:
                     or name in existing_keys
                     or any(pattern.fullmatch(name.strip()) for pattern in allowed_name_patterns)):
                 continue
-            # Die Teile werden nicht noch einmal gefiltert, sonst bliebe ein Teil des Treffers neu stehen.
-            pieces = [p for p in re.split(_LINE_OR_CELL, name) if p]
+            pieces = [name]
             words = name.split()
-            spread = r"\s+".join(map(re.escape, words))
-            if len(words) > 1 and any(re.search(_LINE_OR_CELL, m.group()) for m in re.finditer(spread, source_text)):
-                pieces += [name] + words if len(pieces) == 1 else words  # "Frau Quittenhain", über zwei Zeilen
-            pieces = [p for p in dict.fromkeys(pieces)
-                      if p.casefold().strip(".:") not in _PERSON_TITLES | {"vorname", "nachname", "name"}]
+            if re.search(_LINE_OR_CELL, name) or len(words) > 1 and any(
+                    re.search(_LINE_OR_CELL, m.group())
+                    for m in re.finditer(r"\s+".join(map(re.escape, words)), source_text)):
+                # Ueber Zeilen oder Zellen bekommt nur ein Wort, das ein Name sein kann, eine Zuordnung. Sonst
+                # wuerden "und" oder "Mutter" in der ganzen Akte ersetzt; das Ganze kommt dann auf die Pruefliste.
+                pieces = [w for w in words if _may_be_a_name_part(w, source_text)]
+                if any(w not in pieces and w.casefold().strip(".") not in _PERSON_TITLES for w in words):
+                    scanned_data.setdefault("split_hits", []).append(" ".join(words))
             for piece in pieces:
                 if piece in names or piece in existing_keys:
                     continue
@@ -5178,6 +5231,7 @@ class DocumentAnonymizer:
         self.review_list = _review_entries(
             [(word, _REVIEW_PART_OF_NAME, lambda match: not _names_a_person(match)) for word in sorted(left)]
             + [(word, _REVIEW_DETECTED, None) for word in sorted(detected)]
+            + [(word, _REVIEW_SPLIT, None) for word in sorted(set(scanned.get("split_hits", ())))]
             + [(word, _REVIEW_LEFT, None) for word in sorted(glued)]
             + [(word, _REVIEW_TAKEN, None) for word in sorted(taken)],
             Path(filepath), text)
