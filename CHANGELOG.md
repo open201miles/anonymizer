@@ -9,6 +9,8 @@
 - Ein erkannter Treffer über zwei Zeilen ohne namensfähigen Teil („die / Mutter“) führt nicht mehr zur Ablehnung der
   ganzen Datei.
 - DOCX: Ein eingetragener Name, der Teil eines Worts ist („Bergwerk“ beim Namen Berg), führt nicht mehr zur Ablehnung der Datei, wenn Word das Wort auf mehrere Läufe verteilt. Die Rest-Prüfung liest den Text jetzt je Absatz am Stück, Attribute weiter einzeln.
+- Ein Name direkt an Ziffer oder Unterstrich („Brek2023“) blieb bei kurzen Namen unbemerkt stehen. Ab vier Buchstaben
+  wird er im sichtbaren Text ersetzt; kürzere Namen, Adressen, Dateinamen und Aktenzeichen stehen auf der Prüfliste.
 - Gleichzeitige Läufe verlieren beim Merken von „ist kein Name“ keine Wörter mehr. Ist `words` in der gemeinsamen Datei keine Liste von Wörtern, kommt eine Meldung und die Datei bleibt unangetastet. Die Prüfliste setzt nach dem Streichen ersetzter Teile keine Wortfolge mehr zusammen, die so nicht im Text steht. „Geboren“ rückt in die zweite Stufe.
 - Die Prüfliste ist gestuft (`ReviewEntry.likely`): wahrscheinliche Namen zuerst, vermutlich gewöhnliche Wörter danach, nichts fällt weg. Großgeschriebene Wörter, die direkt neben einem ersetzten Namen, einer Anrede oder einem Vornamen stehen bleiben, kommen neu auf die Liste. `mark_not_a_name()` und `anonymizer not-a-name` merken "ist kein Name" für eine Akte oder für alle; das sortiert nur und schaltet nichts ab; für alle nur Wörter ohne Anrede und Vornamen, und dann nur für die Liste.
 - Ein Treffer über Zeilenende oder Zellengrenze wird je Teil ersetzt, der Aufbau bleibt erhalten. Bleibt von einem zusammengeschriebenen Wort (JanKranewitter) ein Teil stehen, steht das ganze Wort auf der Prüfliste.

@@ -736,12 +736,47 @@ def _replace_glued(text: str, old: "_GluedName", new: str, hold) -> Tuple[str, i
     return text, count
 
 
+class _DigitName(str):
+    """Name direkt an Ziffer oder Unterstrich ("Brek12.03."). Nur für sichtbaren Text, nie für Attribute."""
+
+
+# Adressen, Links, Code und Aktenzeichen ("A-7", "12/Brek"): dort nur die Prüfliste
+_NOT_PROSE = re.compile(r"[/\\@=!<>{}\[\]|$#&?]|www\.|\w-\d|\d-[^\W\d_]")
+
+
+def _replace_at_digit(text: str, old: str, new: str, hold) -> Tuple[str, int]:
+    if text.startswith("="):  # Formel
+        return text, 0
+    count = 0
+
+    def replace(match):
+        nonlocal count
+        start, end = match.span()
+        left, right = _UNSEEN.sub("", match.string[:start]), _UNSEEN.sub("", match.string[end:])
+        before, after = left[-1:], right[:1]
+        head = re.search(r"\S*$", left).group(0)
+        tail = re.match(r"\S*", right).group(0)
+        if (before.isalpha() or after.isalpha() or not re.search(r"[\d_]", before + after)
+                or _NOT_PROSE.search(head + match.group(0) + tail)
+                or re.search(r"\.[A-Za-z]{2,5}\b", tail)):  # Dateiendung oder Domain
+            return match.group(0)
+        count += 1
+        return hold(new)
+
+    return re.sub(_spread(old), replace, text), count
+
+
+def _plain(replacements: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Ohne die Ziffern-Regel: für Attribute, Kennungen und Blattnamen."""
+    return [(old, new) for old, new in replacements if not isinstance(old, _DigitName)]
+
+
 def _leftover_words(text: str, replacements: List[Tuple[str, str]], profile: "AnonymProfile",
                     hits: Iterable[str]) -> set:
     """Schlusskontrolle: Was bliebe von Namen stehen? Jeder Treffer ist ganz ersetzt oder steht zum Prüfen da."""
     taken = bytearray(len(text))
     for old, _new in replacements:
-        if isinstance(old, _GluedName):
+        if isinstance(old, (_GluedName, _DigitName)):
             continue
         for match in _term_pattern(old, ignore_case=False).finditer(text):
             taken[match.start():match.end()] = b"\1" * len(match.group(0))
@@ -760,7 +795,14 @@ def _leftover_words(text: str, replacements: List[Tuple[str, str]], profile: "An
         result = result.replace(value, " ")
     for pattern in _whitelist_patterns(profile.whitelist or []):
         result = pattern.sub(" ", result)
-    result = unicodedata.normalize("NFC", _UNSEEN.sub("", result)).casefold()
+    result = unicodedata.normalize("NFC", _UNSEEN.sub("", result))
+    for key in profile.mappings.get("names", {}):
+        for part in re.findall(r"[^\W\d_]{2,4}", unicodedata.normalize("NFC", key)):
+            name = re.escape(part[:1].upper() + part[1:])
+            if part.casefold() not in _NOT_A_NAME_PART and re.search(
+                    rf"(?<=[\d_]){name}(?![^\W\d_])|(?<![^\W\d_]){name}(?=[\d_])", result):
+                left.add(part.casefold())
+    result = result.casefold()
     for key in profile.mappings.get("names", {}):
         for part in re.findall(r"[^\W\d_]{5,}", unicodedata.normalize("NFC", key)):
             if part.casefold() not in _NOT_A_NAME_PART and any(
@@ -973,6 +1015,8 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str,
         return text, 0
     if isinstance(old, _GluedName):
         return _replace_glued(text, old, new, hold)
+    if isinstance(old, _DigitName):
+        return _replace_at_digit(text, old, new, hold)
     pattern = _term_pattern(old, ignore_case=False)
     # Addresses are replaced as whole identities. Replacing a name component
     # inside an allowed address corrupts it and can break the reverse mapping.
@@ -2954,6 +2998,7 @@ def _xml_values(data: bytes) -> Iterable[str]:
 
 def _package_residuals(path: Path, replacements: List[Tuple[str, str]]) -> bool:
     """Steht irgendwo im Paket, auch in einem Attribut, noch etwas, das ersetzt werden müsste?"""
+    replacements = _plain(replacements)  # sonst träfe die Ziffern-Regel Attribute wie Hex-Kennungen
     with zipfile.ZipFile(path, "r") as archive:
         for name in archive.namelist():
             if name.casefold().endswith((".xml", ".rels", ".vml")):
@@ -3053,7 +3098,7 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]], *, te
         for key, value in list(elem.attributes.items()):
             if key == "xmlns" or key.startswith("xmlns:"):
                 continue
-            replaced, occurrences = _replace_mapped_text(value, replacements)
+            replaced, occurrences = _replace_mapped_text(value, _plain(replacements))
             if occurrences:
                 elem.setAttribute(key, replaced)
                 count += occurrences
@@ -3076,7 +3121,7 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]], *, te
 def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]],
                             restore: Optional[Dict[str, dict]] = None) -> int:
     _validate_archive(path)
-    renames = _identifier_renames(path, replacements, restore)
+    renames = _identifier_renames(path, _plain(replacements), restore)
     count = 0
     fd, temp_name = tempfile.mkstemp(prefix="anonymizer_ooxml_", suffix=path.suffix)
     os.close(fd)
@@ -5955,7 +6000,13 @@ class DocumentAnonymizer:
                 name = _GluedName(old)
                 name.allowed = allowed
                 glued.append((name, new))
-        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered] + glued + [
+        # Ab vier Buchstaben in beide Richtungen, sonst käme der Name beim Rücktausch nicht zurück
+        digits = [(_DigitName(old), new) for old, new in ordered
+                  if len(old) >= 4 and old.isalpha() and old[0].isupper() and old not in guarded
+                  and old.casefold() not in _NOT_A_NAME_PART
+                  and (re.fullmatch(r"\[PERSON_\d+_ANON\]", new)
+                       or len(new) >= 4 and new.isalpha() and back.get(new) == old)]
+        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered] + digits + glued + [
             (str(old), new) for old, new in glued]  # was das Trennen erst freigelegt hat ("OttilieKranewitter")
 
     def _anonymize_eml(self, path: Path, profile: AnonymProfile) -> Tuple[bool, int]:
@@ -6112,7 +6163,7 @@ class DocumentAnonymizer:
         # Alle Tabellenblätter durchgehen
         for sheet_name in wb.sheetnames:
             sheet = wb[sheet_name]
-            title, _n = _apply_replacements(sheet.title, sorted_replacements)
+            title, _n = _apply_replacements(sheet.title, _plain(sorted_replacements))
             if title != sheet.title:
                 sheet.title = re.sub(r"[\[\]:*?/\\]", "", title)[:31]
             for lines in (sheet.oddHeader, sheet.evenHeader, sheet.firstHeader,

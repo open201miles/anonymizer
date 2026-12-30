@@ -72,3 +72,15 @@ def test_split_field_instruction_with_the_name_is_rejected(tmp_path):
         assert "newitter" not in xml
     else:
         assert not output
+
+
+@pytest.mark.parametrize("char", UNSEEN)
+@pytest.mark.parametrize("line", ["Kra{c}newitter2023", "Kranewitter{c}2023", "Akte_{c}Kranewitter liegt vor"])
+def test_name_at_a_digit_is_found_across_invisible_characters(tmp_path, char, line):
+    path = tmp_path / "a.txt"
+    path.write_text(line.format(c=char), encoding="utf-8")
+    service = core.DocumentAnonymizer(require_ner=False)
+    case = profile(service)
+    ok, _count, output = service.anonymize_file_with_output(str(path), case)
+    assert ok, service.rejection_reason
+    assert "newitter" not in output.read_text(encoding="utf-8")
