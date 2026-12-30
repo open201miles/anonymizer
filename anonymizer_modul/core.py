@@ -5016,6 +5016,7 @@ class DocumentAnonymizer:
         map_extra_name_words(mappings["names"], extra_words, excluded_name_parts)
         for name, fake in list(mappings["names"].items()):
             mappings["names"].setdefault(name.upper(), fake.upper())
+        own_keys |= {key.upper() for key in own_keys}  # "KOCH, Ottilie" ist der Name der Akte, kein Koch
         word_names = sorted(word for word in set(mappings["names"]) - own_keys - set(weitere_namen or [])
                             if _is_word_name(word))
 

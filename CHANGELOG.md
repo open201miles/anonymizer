@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Der eigene Nachname in Großbuchstaben blieb stehen oder ließ die Datei ablehnen, wenn er auch ein gewöhnliches Wort
+  ist („KOCH, Ottilie“). Er wird wieder ersetzt, auch als freistehendes Wort in Großbuchstaben.
 - Ein erkannter Treffer über zwei Zeilen ohne namensfähigen Teil („die / Mutter“) führt nicht mehr zur Ablehnung der
   ganzen Datei.
 - DOCX: Ein eingetragener Name, der Teil eines Worts ist („Bergwerk“ beim Namen Berg), führt nicht mehr zur Ablehnung der Datei, wenn Word das Wort auf mehrere Läufe verteilt. Die Rest-Prüfung liest den Text jetzt je Absatz am Stück, Attribute weiter einzeln.
