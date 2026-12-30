@@ -89,7 +89,7 @@ def test_a_word_split_over_runs_is_no_remainder(tmp_path: Path, case):
     assert not core._package_residuals(path, [("Kranewitter", "Person026")])
 
 
-@pytest.mark.parametrize("hit", ["Kita Entwicklungsbericht\nName", "die\nMutter"])
+@pytest.mark.parametrize("hit", ["Kita Entwicklungsbericht\nName"])
 def test_a_two_line_hit_without_a_name_part_still_gets_a_mapping(hit):
     """Ohne Zuordnung lehnt die Schlusskontrolle die Datei ab."""
     mappings = {}

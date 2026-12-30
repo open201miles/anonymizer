@@ -3095,6 +3095,10 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]],
 
 _FUNCTION_LOCAL_PARTS = frozenset({"info", "poststelle", "sekretariat", "kontakt", "mail", "service"})
 _NOT_A_NAME_PART = frozenset({"frau", "herr", "dr", "prof", "med", "von", "van", "der", "den", "zu"})
+# Was nach dem Herauslösen ersetzter Namen übrig bleibt: führende Zeichen und reine Füllwortfolgen. Verglichen wird
+# mit Groß-/Kleinschreibung, damit nie ein großgeschriebenes Wort wegfällt.
+_REST_MARKS = "–—-,;:./•·|+&()"
+_REST_FILLER = _DETERMINERS | frozenset("und oder sowie auch bzw etc andere anderen anderer mit bei von zu an in auf".split())
 # Grenze eines Namens im Dateinamen: alles ausser Buchstaben ("_", "-", ".", Ziffern) und der Wechsel klein -> gross
 _CAMEL = r"(?-i:(?<=[a-zäöüß])(?=[A-ZÄÖÜ]))"
 
@@ -3252,7 +3256,8 @@ _TITLE_BEFORE = r"(?:Frau|Herrn?|Fr\.|Hr\.|Familie|Fam\.|Dr\.|Prof\.)[ \t]+"
 
 # Nur für die Rangfolge der Prüfliste: Berichtswörter und Füllwörter. Keine Wörter, die auch Nachnamen sind.
 _RANK_WORDS = frozenset("""
-abschluss anwesend ausblick ausdauer befund eltern empfehlung geboren konzentration lehrkraft motorik mutter pause
+abschluss anwesend ausblick ausdauer befund eltern empfehlung geboren herkunft kontakt konzentration laut lehrkraft
+motorik mutter pause
 rückruf schulvorbereitung selbstständigkeit sprache stifthaltung teilhabe termin unterschrift vater verhalten
 verlauf verordnung wahrnehmung wortschatz ziel ziele name
 """.split())
@@ -3269,6 +3274,13 @@ _RANK_SUFFIXES = ("keit", "schaft", "tion", "tionen", "ungen")
 
 def _first_names() -> set:
     return DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+
+
+def _is_ordinary_phrase(name: str, text: str) -> bool:
+    """Lauter Wörter aus dem Verzeichnis, ohne Anrede oder Vorname: eine Wendung ("Laut Sohn"), kein Name."""
+    vocabulary = _NER_LEADING_ROLE_NOUNS | _NER_COMMON_WORDS | _REPORT_WORDS | _RANK_WORDS | _CALENDAR_WORDS
+    return (all(word.strip(".,;:").casefold() in vocabulary for word in name.split())
+            and not _has_title_or_first_name(name, text))
 
 
 def _neighbor_words(segments, replacements: set) -> Dict[str, str]:
@@ -3405,11 +3417,20 @@ def mark_not_a_name(words: Iterable[str], profile: "AnonymProfile | None" = None
         with _file_lock(path):  # sonst gehen bei gleichzeitigen Läufen Einträge verloren
             data = _read_words_file()
             data["words"] = sorted(set(data.get("words", [])) | set(accepted))
+            for left_over in path.parent.glob(".words-*.tmp"):  # aus abgebrochenen Läufen; wir halten die Sperre
+                left_over.unlink(missing_ok=True)
             fd, temp = tempfile.mkstemp(prefix=".words-", suffix=".tmp", dir=path.parent)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     json.dump(data, handle, ensure_ascii=False, indent=2)
-                os.replace(temp, path)
+                for attempt in range(20):
+                    try:
+                        os.replace(temp, path)
+                        break
+                    except PermissionError:  # Windows: die Datei wird gerade gelesen
+                        if attempt == 19:
+                            raise
+                        time.sleep(0.05)
             finally:
                 Path(temp).unlink(missing_ok=True)
     return accepted
@@ -4809,6 +4830,7 @@ class DocumentAnonymizer:
         used_values = {value for category in mappings.values() for value in category.values()}
         candidates = [*scanned_data.get("table_row_names", []), *scanned_data.get("ner_person_names", [])]
         candidates += [name.upper() for name in candidates if not source_text or name.upper() in source_text]
+        from_table = {name.casefold() for name in scanned_data.get("table_row_names", [])}
         for candidate in candidates:
             if not candidate:
                 continue
@@ -4832,6 +4854,10 @@ class DocumentAnonymizer:
                     or _is_common_german_word(name, source_text)
                     or name in existing_keys
                     or any(pattern.fullmatch(name.strip()) for pattern in allowed_name_patterns)):
+                continue
+            # Eine Wendung aus dem Modell wird nicht gelernt, nur gemeldet; ein Namensfeld einer Tabelle zählt immer.
+            if candidate.casefold() not in from_table and _is_ordinary_phrase(name, source_text):
+                scanned_data.setdefault("ner_review_only", []).append(name)
                 continue
             pieces = [name]
             words = [w for w in re.split(r"[\s\u241e]+", name) if w]  # auch am Zellentrenner
@@ -5504,8 +5530,12 @@ class DocumentAnonymizer:
                             runs.append([])
                         else:
                             runs[-1].append(token)
-                    pieces += [ReviewEntry(" ".join(run), entry.context, entry.location, entry.reason, entry.count)
-                               for run in runs if run]
+                    for run in runs:
+                        rest = " ".join(run).lstrip(_REST_MARKS + " ").split()
+                        if not all(token.strip(_REST_MARKS) in _REST_FILLER or not token.strip(_REST_MARKS)
+                                   for token in rest):
+                            pieces.append(ReviewEntry(" ".join(rest), entry.context, entry.location, entry.reason,
+                                                      entry.count))
                 entries = list({(e.word.casefold(), e.reason): e for e in pieces}.values())
             except Exception:  # die Liste darf eine gelungene Ausgabe nicht verhindern
                 logger.warning("Nachbarwörter konnten nicht geprüft werden")
