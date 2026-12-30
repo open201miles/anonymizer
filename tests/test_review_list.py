@@ -1,5 +1,6 @@
 """Stellen zum Nachsehen als Liste (erfundene Namen)."""
 
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -71,3 +72,38 @@ def test_folder_run_keeps_the_list_out_of_files_and_logs(tmp_path: Path, monkeyp
     assert result.review_list["file-1"][0].word == "ida" and result.review_names["file-1"] == 1
     assert "Guidaplan" not in repr(result) and "Guidaplan" not in caplog.text
     assert "review" not in (out / ".profil.json").read_text(encoding="utf-8")
+
+
+def test_text_boxes_are_counted_once(tmp_path: Path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    document.add_paragraph("Vorher")
+    path = tmp_path / "feld.docx"
+    document.save(path)
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    box = f'<w:txbxContent xmlns:w="{w}"><w:p><w:r><w:t>Kranewitter</w:t></w:r></w:p></w:txbxContent>'
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xml = (f'<w:document xmlns:w="{w}" xmlns:mc="{mc}"><w:body><w:p><w:r><mc:AlternateContent>'
+           f'<mc:Choice Requires="wps">{box}</mc:Choice><mc:Fallback>{box}</mc:Fallback>'
+           '</mc:AlternateContent></w:r></w:p></w:body></w:document>')
+    with zipfile.ZipFile(tmp_path / "box.docx", "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    entry, = core._review_entries([("Kranewitter", "Grund", None)], tmp_path / "box.docx", "")
+    assert (entry.count, entry.location) == (1, "Absatz 2")
+
+
+def test_separator_is_cut_and_repr_hides_names(tmp_path: Path):
+    entry, = core._review_entries([("Gut \u241edocProps", "Grund", None)], tmp_path / "x.txt", "alles Gut")
+    assert entry.word == "Gut" and "Gut" not in repr(entry)
+
+
+def test_count_equals_list_and_console_names_the_source(tmp_path: Path, monkeypatch, capsys):
+    pytest.importorskip("cryptography")
+    monkeypatch.setenv("ANONYMIZER_KEYS_DIR", str(tmp_path / "keys"))
+    answers = {"Echter": "Ida Zwetschgenbaum", "Geburtsdatum": "01.02.2016"}
+    monkeypatch.setattr("getpass.getpass", lambda prompt: answers.get(prompt.split()[0], "CHANGE-ME-IN-PRODUCTION"))
+    (tmp_path / "q" / "unter").mkdir(parents=True)
+    (tmp_path / "q" / "unter" / "Guidaplan.txt").write_text("Text", encoding="utf-8")
+    code = core.main(["anonymize", str(tmp_path / "q"), str(tmp_path / "out"), "--review-list", "--allow-reduced-ner"])
+    assert code == 0 and "unter/Guidaplan.txt | Dateiname | ida (1x)" in capsys.readouterr().out
+

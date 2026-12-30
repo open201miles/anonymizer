@@ -25,6 +25,7 @@ import stat
 import struct
 import tempfile
 import unicodedata
+import sys
 import zipfile
 from dataclasses import dataclass, field
 from functools import lru_cache, reduce
@@ -137,6 +138,9 @@ class AnonymProfile:
     # Für den Rücktausch, je Datei: neuer relativer Pfad -> {"path": alter Pfad, "sheets"/"ids": {neu: alt}}.
     # "" = nicht eindeutig. Enthält Klarnamen, steht deshalb nur im verschlüsselten Schlüssel.
     restore: Dict[str, dict] = field(default_factory=dict)
+    # Seit dem letzten Speichern kam durch eine Einzeldatei etwas dazu: Schlüssel neu speichern (encrypt_key_file),
+    # sonst ist der Rücktausch unvollständig. Wird nicht mitgespeichert.
+    key_unsaved: bool = field(default=False, compare=False)
 
     def validate_reverse_mapping(self) -> None:
         """Check this snapshot without changing it or exposing its values.
@@ -196,8 +200,8 @@ def _mapping_pattern(old: str) -> re.Pattern[str]:
 @dataclass
 class ReviewEntry:
     """Eine Stelle, die jemand ansehen muss. Enthält Klarnamen: nie speichern oder protokollieren."""
-    word: str
-    context: str   # je etwa 30 Zeichen links und rechts
+    word: str = field(repr=False)
+    context: str = field(repr=False)  # je etwa 30 Zeichen links und rechts
     location: str  # "Absatz 3", "Seite 2", "Blatt X, Zelle B4", "Dateiname" ...
     reason: str
     count: int = 1
@@ -214,6 +218,7 @@ class AnonymResult:
     review_names: Dict[str, int] = field(default_factory=dict)  # je Datei nur die Anzahl unsicherer Namen
     # je Datei die Stellen zum Nachsehen (Klarnamen, deshalb nicht in repr)
     review_list: Dict[str, List[ReviewEntry]] = field(default_factory=dict, repr=False)
+    sources: Dict[str, str] = field(default_factory=dict, repr=False)  # "file-N" -> Quellpfad, für die Anzeige
     unrestored: Dict[str, int] = field(default_factory=dict)  # Rücktausch: Blattnamen/Textmarken/Namen nicht gefunden
     removed_images: Dict[str, int] = field(default_factory=dict)  # je Datei: entfernte eingebettete Bilder
 
@@ -2754,16 +2759,44 @@ def _rename_identifiers(path: Path, renames: Dict[str, Dict[str, str]]) -> None:
         temp_path.unlink(missing_ok=True)
 
 
-def _restore_entry(profile: "AnonymProfile", key: str) -> dict:
-    """Eintrag zu einer Datei; ohne genauen Treffer die gleichnamigen, soweit sie sich nicht widersprechen."""
-    key = unicodedata.normalize("NFC", key)
-    if key in profile.restore:
-        return profile.restore[key]
-    entry: dict = {}
-    for name, other in profile.restore.items():
-        if name.rsplit("/", 1)[-1] == key.rsplit("/", 1)[-1]:
-            _merge_restore(entry, other)
-    return entry
+def _restore_entry(profile: "AnonymProfile", key: str, present: set) -> Tuple[dict, set]:
+    """Zuordnung am Inhalt finden, nicht am Dateinamen: Dateien werden vor und nach der KI umbenannt.
+
+    present = {(Gruppe, Bezeichner)} der Datei. Liefert ({(Gruppe, neu): alt}, was fehlt oder mehrdeutig ist);
+    "" heißt: mehrere Einträge widersprechen sich, nicht raten.
+    """
+    def items(entry: dict) -> dict:
+        return {(group, new): old for group in ("sheets", "ids") for new, old in entry.get(group, {}).items()}
+
+    entries = [items(entry) for entry in profile.restore.values()]
+    known = present & {item for entry in entries for item in entry}
+    named = items(profile.restore.get(unicodedata.normalize("NFC", key), {}))
+    if known and set(named) == known:  # Name und Inhalt passen zusammen
+        pool = [named]
+    else:
+        pool = [e for e in entries if known and set(e) == known] or [e for e in entries if known & set(e)]
+        if known & set(named):
+            pool.append(named)
+    merged: dict = {}
+    for entry in pool:
+        for item, old in entry.items():
+            merged[item] = old if merged.get(item, old) == old else ""
+    expected = set(named or (pool[0] if len(pool) == 1 else {}))
+    lost = (expected - present) | {item for item in known if not merged.get(item)}
+    return {item: old for item, old in merged.items() if old and item in present}, lost
+
+
+_PLACEHOLDER_IN_IDENTIFIER = re.compile(r"[A-Z]+(?:_[A-Z]+)*_\d+_ANON")
+
+
+def _still_replaced(path: Path, profile: "AnonymProfile") -> set:
+    """Bezeichner, die nach dem Rücktausch noch einen Ersatzwert oder Platzhalter tragen."""
+    words = {word.casefold() for value in (profile.tarnname, *profile.mappings.get("names", {}).values())
+             if not _PLACEHOLDER_IN_IDENTIFIER.search(value or "") for word in re.findall(r"[^\W\d_]{3,}", value or "")}
+    patterns = [re.escape(w) if len(w) > 3 else rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])" for w in words]
+    return {value for _kind, value in _identifiers(path)
+            if _PLACEHOLDER_IN_IDENTIFIER.search(value)
+            or any(re.search(pattern, value.casefold()) for pattern in patterns)}
 
 
 def _merge_restore(entry: dict, other: dict) -> None:
@@ -3010,6 +3043,15 @@ _REVIEW_LEFT = "Name oder Namensteil bleibt stehen, auch mitten in einem Wort"
 _REVIEW_TAKEN = "Der Ersatzname stand schon im Text; beim Rücktausch prüfen"
 
 
+def _without_fallback(element, inside: str = ""):
+    """Alle Nachfahren ohne die Ersatzdarstellung (mc:Fallback); mit inside auch ohne verschachtelte solche Elemente."""
+    for child in element:
+        if child.tag.endswith("}Fallback") or (inside and child.tag.endswith(inside)):
+            continue
+        yield child
+        yield from _without_fallback(child, inside)
+
+
 def _located_segments(path: Path) -> List[Tuple[str, str]]:
     """(Fundstelle, Text) einer Datei; leer, wenn das Format keine Fundstellen hergibt."""
     suffix = path.suffix.lower()
@@ -3024,9 +3066,10 @@ def _located_segments(path: Path) -> List[Tuple[str, str]]:
                     if not part or part.group(1) not in labels:
                         continue
                     root = ElementTree.fromstring(archive.read(name))
-                    paragraphs = (e for e in root.iter() if e.tag.endswith("}p"))
+                    paragraphs = (e for e in _without_fallback(root) if e.tag.endswith("}p"))
                     for number, paragraph in enumerate(paragraphs, start=1):
-                        text = "".join(t.text or "" if t.tag.endswith("}t") else " " for t in paragraph.iter()
+                        text = "".join(t.text or "" if t.tag.endswith("}t") else " "
+                                       for t in _without_fallback(paragraph, inside="}p")
                                        if t.tag.endswith(("}t", "}br", "}tab")))
                         segments.append((f"{labels[part.group(1)]}Absatz {number}", text))
         elif suffix == ".xlsx":
@@ -3052,7 +3095,8 @@ def _review_entries(items, path: Path, text: str) -> List[ReviewEntry]:
     """items: (Wort, Grund, Filter für Fundstellen oder None). Gleiche Wörter werden zusammengefasst."""
     wanted: Dict[str, tuple] = {}
     for word, reason, accept in items:
-        word = " ".join(word.split())  # derselbe Fund mit Umbruch oder doppeltem Leerzeichen
+        # "\u241e" trennt Werte aus dem Paket; derselbe Fund mit Umbruch oder doppeltem Leerzeichen zählt einmal
+        word = next((" ".join(piece.split()) for piece in word.split("\u241e") if piece.split()), "")
         if word:
             wanted.setdefault(word.casefold(), (word, reason, accept))
     if not wanted:
@@ -3289,6 +3333,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
 
     # Hidden-Attribut setzen (Schutz vor versehentlichem Zugriff)
     _set_hidden_attribute(path)
+    profile.key_unsaved = False
 
     return path
 
@@ -4942,12 +4987,15 @@ class DocumentAnonymizer:
             short = self._short_names(source.stem, profile)
             links = _external_paths(result[2])
             self.review_list += short + links
-            self._review_count += len(short) + len(links)
+            self._review_count = len(self.review_list)
             entry = dict(self._renames)
             if result[2].name != source.name:
                 entry["path"] = source.name
             if entry:
                 _merge_restore(profile.restore.setdefault(unicodedata.normalize("NFC", result[2].name), {}), entry)
+            if not profile.key_unsaved:
+                logger.warning("Der Schlüssel muss neu gespeichert werden, sonst ist der Rücktausch unvollständig.")
+            profile.key_unsaved = True
         return result
 
     @staticmethod
@@ -5028,7 +5076,7 @@ class DocumentAnonymizer:
             + [(word, _REVIEW_LEFT, None) for word in sorted(glued)]
             + [(word, _REVIEW_TAKEN, None) for word in sorted(taken)],
             Path(filepath), text)
-        self._review_count = len({word.casefold() for word in left | detected | taken} | glued)
+        self._review_count = len(self.review_list)
         if self._review_count:
             logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         profile.identity_terms = sorted(set(profile.identity_terms or []) | set(
@@ -5215,6 +5263,7 @@ class DocumentAnonymizer:
             claimed: Dict[str, str] = {}
             restore: Dict[str, dict] = {}
             kept = dict(profile.restore)  # die Läufe über die Arbeitskopien tragen sonst deren Namen ein
+            profile.key_unsaved = True  # der Lauf speichert selbst, keine Warnung je Datei
             for index, filepath in enumerate(files, start=1):
                 self._progress.current_file = f"file-{index}"
                 self._progress.processed_files += 1
@@ -5246,10 +5295,11 @@ class DocumentAnonymizer:
                     result.anonymized_files += 1
                     result.replacements_total += count
                     short = self._short_names(str(relative.with_suffix("")), profile)
-                    review = self._review_count + len(short)
-                    if review:
-                        result.review_names[f"file-{index}"] = review
-                        result.review_list[f"file-{index}"] = self.review_list + short
+                    entries = self.review_list + short
+                    if entries:
+                        result.review_names[f"file-{index}"] = len(entries)
+                        result.review_list[f"file-{index}"] = entries
+                        result.sources[f"file-{index}"] = relative.as_posix()
                     if self._removed_images:
                         result.removed_images[f"file-{index}"] = self._removed_images
                 except ArtifactCleanupError:
@@ -5901,8 +5951,9 @@ class DocumentDeanonymizer:
         """
         De-anonymisiert eine einzelne Datei (umgekehrte Mappings). root wie beim Anonymisieren.
 
-        Blattnamen, Textmarken und definierte Namen kommen aus profile.restore (Schlüssel: restore_key, sonst der
-        Dateiname). self.unrestored zählt, was dort steht, aber nicht mehr zu finden ist.
+        Blattnamen, Textmarken und definierte Namen kommen aus profile.restore, gefunden über den Inhalt
+        (restore_key, sonst der Dateiname, entscheidet nur mit). self.unrestored zählt, was nicht wiederfindbar oder
+        mehrdeutig ist oder danach noch einen Ersatzwert trägt.
         """
         # Umgekehrte Mappings erstellen
         reverse_profile = AnonymProfile(
@@ -5925,19 +5976,18 @@ class DocumentDeanonymizer:
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
         anon.keep_images = True
-        entry = _restore_entry(profile, restore_key or Path(filepath).name)
+        self.unrestored = 0
+        office = Path(filepath).suffix.lower() in (".docx", ".xlsx")
+        lost: set = set()
 
         def restore(work, p):
-            if Path(work).suffix.lower() in (".docx", ".xlsx"):
-                present: Dict[str, set] = {"sheets": set(), "ids": set()}
-                for kind, value in _identifiers(Path(work)):
-                    present["sheets" if kind == "sheet" else "ids"].add(value)
-                renames = {}
-                for group, found in present.items():
-                    stored = entry.get(group, {})
-                    renames[group] = {new: old for new, old in stored.items() if old and new in found}
-                    self.unrestored += len(stored) - len(renames[group])
-                if any(renames.values()):
+            if office:
+                present = {("sheets" if kind == "sheet" else "ids", value) for kind, value in _identifiers(Path(work))}
+                found, missing = _restore_entry(profile, restore_key or Path(filepath).name, present)
+                lost.update(new for _group, new in missing)
+                renames = {group: {new: old for (g, new), old in found.items() if g == group}
+                           for group in ("sheets", "ids")}
+                if found:
                     _rename_identifiers(Path(work), renames)
             return anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)
 
@@ -5955,7 +6005,11 @@ class DocumentDeanonymizer:
             return False, 0
         if not success:
             self.rejection_reason = "Die Datei konnte nicht zurückgesetzt werden"
-        elif self.unrestored:
+            return False, 0
+        if office:
+            lost |= _still_replaced(source, profile)
+        self.unrestored = len(lost)
+        if self.unrestored:
             logger.warning("%d Blattnamen, Textmarken oder definierte Namen nicht wiederhergestellt; bitte prüfen.",
                            self.unrestored)
         return success, count
@@ -6139,6 +6193,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    # Umgeleitet schreibt Windows sonst cp1252 und bricht bei Namen mit "ł" ab
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(**({"errors": "backslashreplace"} if stream.isatty() else {"encoding": "utf-8"}))
 
     if args.command in ("self-test", "test"):
         print("[TEST] Erstelle Testprofil...")
@@ -6200,7 +6258,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.review_list:
             for name, entries in result.review_list.items():
                 for entry in entries:
-                    print(f"  {name} | {entry.location} | {entry.word} ({entry.count}x) | {entry.reason} "
+                    print(f"  {result.sources[name]} | {entry.location} | {entry.word} ({entry.count}x) | {entry.reason} "
                           f"| {entry.context}")
         return 0 if not result.errors else 1
 
