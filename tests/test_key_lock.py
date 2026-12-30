@@ -36,7 +36,7 @@ def test_two_runs_cannot_both_replace_the_key(tmp_path: Path):
         assert core.decrypt_key_file(path, PASSWORD).mappings == saved[0].mappings
 
 
-def test_the_same_file_name_in_two_runs_is_not_reported():
+def test_the_same_original_under_another_placeholder_is_not_reported():
     profile = core.DocumentAnonymizer(require_ner=False).create_profile("Quirin Zwetschgenbaum", "01.02.2016")
     profile.restore = {"verlauf.xlsx": {"sheets": {"A 1": "Quirin 2023", "A 2": "Quirin 2023"}}}
     found, missing = core._restore_entry(profile, "verlauf.xlsx", {("sheets", "A 2")})

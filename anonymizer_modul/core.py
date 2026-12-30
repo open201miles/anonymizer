@@ -3357,8 +3357,9 @@ ALLOW_SYNCED_KEY_READ = False
 
 
 _KEY_IN_THE_WAY = ("Dort liegt schon eine Schlüsseldatei, die dieser Schlüssel nicht ersetzen darf (anderer Fall, "
-                   "anderes Passwort oder Zuordnungen würden fehlen). Nächster Schritt: anderen Dateinamen wählen oder "
-                   "die alte Datei vorher wegräumen.")
+                   "anderes Passwort oder Zuordnungen würden fehlen, etwa aus einem gleichzeitigen Lauf). Nichts "
+                   "löschen. Nächster Schritt: den Schlüssel neu laden und den Lauf erneut starten; gehört die Datei "
+                   "zu einem anderen Fall, einen anderen Dateinamen wählen.")
 
 
 @contextlib.contextmanager
@@ -4615,7 +4616,7 @@ class DocumentAnonymizer:
                     or any(pattern.fullmatch(name.strip()) for pattern in allowed_name_patterns)):
                 continue
             pieces = [name]
-            words = name.split()
+            words = [w for w in re.split(r"[\s\u241e]+", name) if w]  # auch am Zellentrenner
             if re.search(_LINE_OR_CELL, name) or len(words) > 1 and any(
                     re.search(_LINE_OR_CELL, m.group())
                     for m in re.finditer(r"\s+".join(map(re.escape, words)), source_text)):
@@ -4624,6 +4625,10 @@ class DocumentAnonymizer:
                 pieces = [w for w in words if _may_be_a_name_part(w, source_text)]
                 if any(w not in pieces and w.casefold().strip(".") not in _PERSON_TITLES for w in words):
                     scanned_data.setdefault("split_hits", []).append(" ".join(words))
+                # Steht der Name auch in einer Zeile, gilt dort das Ganze wie ohne Umbruch ("Amara Li")
+                one_line = re.search(r"(?<!\w)" + r"[^\S\n\r\t]+".join(map(re.escape, words)) + r"(?!\w)", source_text)
+                if one_line and len(words) > 1:
+                    pieces = [one_line.group(0), *pieces]
             for piece in pieces:
                 if piece in names or piece in existing_keys:
                     continue
