@@ -75,7 +75,7 @@ os.environ["ANONYMIZER_HOME"] = r"C:\_Local_Anon\output"
 - `.gitignore` schließt `keys/`, `*.enc`, `*.db`, `.env` und `data/` aus
 - `result.errors` ist ein harter Stop; bei Fehlern wird kein Zielbaum veröffentlicht
 - Ohne spaCy/NER bricht der Standard-Scan ab; reduzierter Modus nur nach bewusster Prüfung
-- Bild-/Medieninhalte werden ohne gesonderten OCR-Workflow abgelehnt
+- Bilder in DOCX/XLSX werden geleert und gezählt gemeldet; Einbettungen, Makros und andere Medienformate werden abgelehnt
 
 ## Changelog
 
