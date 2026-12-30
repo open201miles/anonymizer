@@ -2175,6 +2175,43 @@ def _name_suspects(text: str, names: Iterable[str]) -> List[str]:
     return found
 
 
+_CAPS_RUN = re.compile(r"(?<![\w-])[A-ZÄÖÜ]{2,}(?:-[A-ZÄÖÜ]{2,})*(?:(?:,[ \u00a0]?|[ \u00a0])[A-ZÄÖÜ]{2,}(?:-[A-ZÄÖÜ]{2,})*)*(?![\w-])")
+_CAPS_WORD = re.compile(r"[A-ZÄÖÜ-]+")
+_CAPS_LEAD = re.compile(r"(?i)(?:\b(?:frau|herrn?|dr\.|prof\.)|:)[ \t\u00a0]*$")
+
+
+def _capitalised_suspects(text: str, names: Iterable[str]) -> List[str]:
+    """Namen in Großbuchstaben, die weder Modell noch Anrede-Regel erkennen: zum Prüfen nennen.
+
+    Gemeldet werden zwei oder mehr Wörter nebeneinander, ein einzelnes nur hinter Anrede oder Doppelpunkt.
+    Ersetzt wird nichts: Überschriften sehen genauso aus.
+    """
+    known = {word.casefold() for name in names for word in name.split()}
+    stop = _NER_MID_SPAN_STOPWORDS | _DETERMINERS | _PERSON_TITLES
+    harmless = (_REPORT_WORDS | _NER_COMMON_WORDS | _NER_GENERIC_ROLE_NOUNS | _CALENDAR_WORDS
+                | _GENERIC_INSTITUTION_LABELS | _BARE_INSTITUTION_WORDS)
+
+    def may_be_name(word: str) -> bool:
+        lower = word.casefold()
+        return (len(word) >= 3 and lower not in known and lower not in harmless
+                and not lower.endswith(_NER_COMMON_HEADS)
+                and not (len(lower) > 6 and lower.endswith(_NER_COMMON_SUFFIXES)))
+
+    found = []
+    for run in _CAPS_RUN.finditer(text):
+        part: list = []
+        for word in [*_CAPS_WORD.finditer(run.group()), None]:  # Stoppwörter trennen die Folge
+            if word is not None and word.group().casefold() not in stop:
+                part.append(word)
+                continue
+            if part and any(may_be_name(w.group()) for w in part):
+                start = run.start() + part[0].start()
+                if len(part) > 1 or _CAPS_LEAD.search(text[max(0, start - 12):start]):
+                    found.append(text[start:run.start() + part[-1].end()])
+            part = []
+    return found
+
+
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                             fail_on_ambiguous: bool = False, rejected: Optional[set] = None) -> List[str]:
     """
@@ -4755,6 +4792,7 @@ class DocumentAnonymizer:
         found["ner_person_names"] = ner_names
         rejected.update(_split_off_surnames(ner_names, text))
         rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
+        rejected.update(_capitalised_suspects(text, [*ner_names, *(known_names or [])]))
         found["ner_review_only"] = sorted(rejected - set(ner_names))
         found["emails"] = _find_sensitive_emails(text, [*ner_names, *found["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms or [], found), trusted_names=known_names or [])
