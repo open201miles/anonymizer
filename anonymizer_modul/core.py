@@ -2207,7 +2207,7 @@ _MAX_ARCHIVE_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 _MAX_ARCHIVE_RATIO = 200
 _CLOUD_PATH_MARKERS = (
     "onedrive", "dropbox", "google drive", "googledrive", "icloud drive",
-    "box sync", "nextcloud",
+    "box sync", "nextcloud", "mobile documents",  # iCloud Drive auf macOS
 )
 _UNVERIFIED_PACKAGE_PREFIXES = (
     "word/media/", "word/embeddings/", "word/activeX/",
@@ -2272,6 +2272,14 @@ def _entry_path(path, *, whole: bool = False) -> Path:
     if whole or path.name in ("", ".."):
         return Path(os.path.realpath(path))
     return Path(os.path.realpath(path.parent)) / path.name
+
+
+_OUTSIDE_ROOT = "Die Datei liegt außerhalb des gewählten Ordners"
+_IO_FAILED = "Die Datei konnte nicht gelesen oder geschrieben werden (Rechte oder freien Speicher prüfen)"
+
+
+def _outside(path, root) -> bool:
+    return root is not None and not _is_relative_to(_entry_path(path), _entry_path(root, whole=True))
 
 
 def _reject_symlink(path: Path, *, allow_missing_leaf: bool = False) -> None:
@@ -3697,8 +3705,6 @@ class DocumentAnonymizer:
         3. Schluessel wird AES-verschluesselt gespeichert
     """
 
-    # Für Anwendungen, die Arbeitskopien übergeben: eine abgelehnte Datei wird gelöscht.
-    remove_rejected = False
     # Zielordner von anonymize_folder ohne output_folder; None = ANONYMIZER_HOME/klienten
     clients_dir: Optional[Path] = None
 
@@ -4434,7 +4440,7 @@ class DocumentAnonymizer:
                                        if name not in combined["ner_person_names"]]
         return combined
 
-    def anonymize_file(self, filepath: str, profile: AnonymProfile) -> Tuple[bool, int]:
+    def anonymize_file(self, filepath: str, profile: AnonymProfile, *, root=None) -> Tuple[bool, int]:
         """
         Anonymisiert eine einzelne Datei.
 
@@ -4450,33 +4456,27 @@ class DocumentAnonymizer:
             # Der Rückgabewert trägt keinen neuen Pfad: anonymize_file_with_output benennt um.
             self.rejection_reason = "Der Dateiname enthält noch einen Namen"
             return False, 0
-        success, count, _output = self.anonymize_file_with_output(filepath, profile, rename=False)
+        success, count, _output = self.anonymize_file_with_output(filepath, profile, rename=False, root=root)
         return success, count
 
     def anonymize_file_with_output(
-        self, filepath: str, profile: AnonymProfile, *, rename: bool = True
+        self, filepath: str, profile: AnonymProfile, *, rename: bool = True, root=None
     ) -> Tuple[bool, int, Optional[Path]]:
+        """root: Ordner der Akte. Liegt die aufgelöste Datei nicht darunter, wird sie abgelehnt."""
         filepath = str(_entry_path(filepath))
+        if _outside(filepath, root):
+            self.rejection_reason = _OUTSIDE_ROOT
+            return False, 0, None
         try:
             result = self._anonymize_checked(filepath, profile, rename=rename)
-        except BaseException:
-            try:
-                self._discard_rejected(Path(filepath))
-            except OSError:  # der ursprüngliche Fehler zählt, der Aufrufer räumt nach
-                logger.error("Eine abgelehnte Arbeitskopie konnte nicht gelöscht werden.")
+        except FileExistsError:
             raise
+        except OSError:  # die Meldung des Systems trägt Pfad und Namen
+            self.rejection_reason = _IO_FAILED
+            return False, 0, None
         if not result[0]:
             self.rejection_reason = self.rejection_reason or "Die Datei konnte nicht sicher anonymisiert werden"
-            try:
-                self._discard_rejected(Path(filepath))
-            except OSError as exc:
-                raise ArtifactCleanupError("1 abgelehnte Arbeitskopie konnte nicht gelöscht werden") from exc
         return result
-
-    def _discard_rejected(self, source: Path) -> None:
-        if (self.remove_rejected and source.suffix.lower() in _WORKING_COPY_SUFFIXES
-                and source.is_file() and not source.is_symlink()):
-            source.unlink()
 
     def _anonymize_checked(
         self, filepath: str, profile: AnonymProfile, *, rename: bool
@@ -4698,7 +4698,7 @@ class DocumentAnonymizer:
             dest = Path(output_folder)
         else:
             anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
-            dest = (self.clients_dir or anon_home / "klienten") / _validate_client_id(profile.client_id)
+            dest = (Path(self.clients_dir) if self.clients_dir else anon_home / "klienten") / _validate_client_id(profile.client_id)
 
         dest = _entry_path(dest)
         _reject_symlink(src)
@@ -5425,9 +5425,11 @@ class DocumentDeanonymizer:
         filepath: str,
         profile: AnonymProfile,
         trusted_template_path: Optional[str] = None,
+        *,
+        root=None,
     ) -> Tuple[bool, int]:
         """
-        De-anonymisiert eine einzelne Datei (umgekehrte Mappings).
+        De-anonymisiert eine einzelne Datei (umgekehrte Mappings). root wie beim Anonymisieren.
         """
         # Umgekehrte Mappings erstellen
         reverse_profile = AnonymProfile(
@@ -5443,6 +5445,9 @@ class DocumentDeanonymizer:
                 reverse_profile.mappings[category] = {v: k for k, v in reversed(list(mapping.items()))}
 
         self.rejection_reason = ""
+        if _outside(filepath, root):
+            self.rejection_reason = _OUTSIDE_ROOT
+            return False, 0
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
         anon.keep_images = True
@@ -5451,8 +5456,14 @@ class DocumentDeanonymizer:
         except (OSError, ValueError):
             self.rejection_reason = "Die Datei fehlt, ist eine Verknüpfung oder keine gewöhnliche Datei"
             return False, 0
-        success, count, _output = anon._on_copy(source, reverse_profile, lambda work, p: (
-            anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)))
+        try:
+            success, count, _output = anon._on_copy(source, reverse_profile, lambda work, p: (
+                anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)))
+        except FileExistsError:
+            raise
+        except OSError:
+            self.rejection_reason = _IO_FAILED
+            return False, 0
         if not success:
             self.rejection_reason = "Die Datei konnte nicht zurückgesetzt werden"
         return success, count

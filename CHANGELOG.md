@@ -3,28 +3,18 @@
 ## [Unreleased]
 
 ### Behoben
-- Pfade unter einer Verknüpfung (auf macOS `/tmp`, `/var`, `~/OneDrive`) wurden abgelehnt, ohne Grund. Der gewählte Pfad wird jetzt einmal aufgelöst; Verknüpfungen in der Akte bleiben abgelehnt, jede Ablehnung nennt einen Grund.
-<<<<<<< HEAD
-- DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP und SVG werden durch eine leere Fläche ersetzt, die Bildbeschreibungen geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
-=======
+- Pfade unter einer Verknüpfung (auf macOS `/tmp`, `/var`, `~/OneDrive`) wurden abgelehnt, ohne Grund. Der gewählte Pfad wird jetzt einmal aufgelöst; eine Datei oder ein Ziel, das selbst eine Verknüpfung ist, bleibt abgelehnt. Fehlende Rechte oder ein voller Datenträger sind eine Ablehnung mit Grund statt einer Ausnahme mit Pfad und Namen.
 - Ordner-Rücktausch: Dateinamen kommen Zeichen für Zeichen zurück. Die Zuordnung liegt nur im verschlüsselten Schlüssel; umbenannte oder neue Dateien werden gemeldet. Mitten in einem Wort werden nur noch eingetragene Namen ersetzt, erkannte werden zum Prüfen gezählt.
 - Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss und ohne Punkte (Muller). Eingetragene Namen ab fünf Buchstaben werden auch mitten im Wort ersetzt, kürzere dort zum Prüfen gezählt. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
 - Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht. Funktionsadressen wie `info@` oder `poststelle@` bleiben, auch wenn ein Nachname darin steckt.
 - Ordner-Rücktausch: `.xlsx` wird zurückgesetzt statt still zu fehlen; jede nicht übernommene Datei steht in `AnonymResult.errors` und zählt in `skipped_files`.
 - DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP, SVG, EMF, WMF und TIFF werden durch eine leere Fläche ersetzt, die Bildbeschreibungen und die QuickInfo von Links auf Bildern geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
->>>>>>> origin/fix/names-in-filenames
 - Jede Ablehnung nennt in `rejection_reason` einen Grund in einem Satz, auch bei eingebetteter Datei, Makro, nicht entfernbarem Bildformat, unbekanntem Dateiformat oder unlesbarer Datei.
 - `_inline_picture_reason()`: Hinweis „eingebettetes Bild“ für Mails auf Wegen, die nur den Text lesen.
 - Überschneiden sich zwei Namenstreffer (z. B. „Ottilie Maria“ und „Maria Freitag“), wird der ganze Bereich ersetzt; vorher blieb ein Rest ohne Meldung stehen.
 - Word öffnet anonymisierte und zurückgetauschte `.docx` wieder: Beim Ersetzen gingen Namensraum-Deklarationen verloren. Teile ohne Treffer bleiben Byte für Byte unverändert, geänderte behalten Präfixe und Deklarationen.
 - Namen, die nur das Modell findet, bleiben seltener still stehen: Gesucht wird zusätzlich in einer Lesart, in der ein einzelner Zeilenumbruch oder ein Spaltenabstand wie ein Leerzeichen zählt (Leerzeile bleibt Grenze; Zellen untereinander werden nicht verbunden). Steht nach der Ersetzung ein Nachname nur durch ein Tag oder eine Spalte vom Vornamen getrennt, erscheint er in der Prüfliste. Ebenso großgeschriebene Wörter, die in einer eigenen Zeile, Zelle oder Spalte neben einem Namen stehen.
 - Eindeutige Fachwörter (z. B. „Logopädie“, „Ergotherapie“, „Frühförderung“) neben einem erkannten Namen werden nicht mehr mit ihm gelernt und verschwinden deshalb nicht mehr aus der Akte. Jedes andere Wort bleibt am Treffer, denn es kann selbst ein Name sein. Steht ein solches Wort allein, gilt es nicht als Name.
-<<<<<<< HEAD
-- Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
-- Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht. Funktionsadressen wie `info@` bleiben.
-- Eindeutige Fachwörter (z. B. „Logopädie“, „Ergotherapie“, „Frühförderung“) neben einem erkannten Namen werden nicht mehr mit ihm gelernt und verschwinden deshalb nicht mehr aus der Akte. Jedes andere Wort bleibt am Treffer, denn es kann selbst ein Name sein.
-=======
->>>>>>> origin/fix/names-in-filenames
 - `.eml` mit eingebetteten Bildern (Signatur-Logo) wird nicht mehr abgelehnt: Die Bilder werden samt Verweis entfernt und gezählt gemeldet, auch `data:`-Bilder in HTML und CSS (auch in `<object data=…>`). Aus dem Textteil verschwinden nur Klammern mit Dateiname, `cid` oder alt-Text eines entfernten Bildes; der übrige Fließtext bleibt Zeichen für Zeichen erhalten.
 - Die Namenserkennung greift nie über eine HTML-Tag-Grenze; vorher konnte ein Treffer wie `Text.</p` das Markup zerstören.
 - Eine abgelehnte Datei nennt ihren Grund als Kategorie ohne den Namen: im Protokoll, in `rejection_reason` und im Ordnerlauf in `AnonymResult.errors`.
@@ -36,7 +26,7 @@
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 
 ### Neu
-- Einstellungen für einbindende Anwendungen: `DocumentAnonymizer.remove_rejected`, `DocumentAnonymizer.clients_dir`, `core.ALLOW_SYNCED_KEY_READ`. Meldungen zu fehlendem Sprachmodell, kurzem Passwort und synchronisierten Ordnern sind deutsch und nennen den nächsten Schritt.
+- Für einbindende Anwendungen: optionaler Parameter `root` (Ordner der Akte) an `anonymize_file`, `anonymize_file_with_output` und `deanonymize_file`, `DocumentAnonymizer.clients_dir`, `core.ALLOW_SYNCED_KEY_READ`. Meldungen zu fehlendem Sprachmodell, kurzem Passwort und synchronisierten Ordnern sind deutsch und nennen den nächsten Schritt. iCloud Drive auf macOS zählt als synchronisierter Ordner.
 - `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
 - Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.
 - `tests/test_detection_cases.py`: Erkennungsfälle mit erfundenen Angaben, darunter bekannte Grenzen als `xfail`.
