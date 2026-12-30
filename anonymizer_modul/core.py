@@ -655,6 +655,83 @@ class _WordName(str):
     """Suchbegriff, der nicht am Satzanfang und nicht nach einem Artikel als Name zaehlt, ausser nach einer Anrede."""
 
 
+class _GluedName(str):
+    """Eingetragener Name ohne Wortgrenze ("KranewitterMathe", "JKranewitter"); ersetzt nur, wo es sicher ist."""
+    allowed: Tuple["re.Pattern", ...] = ()
+
+
+def _is_delimited(text: str, start: int, end: int) -> bool:
+    """Steht text[start:end] als eigenes Stück da: an Nicht-Buchstaben oder am Wechsel der Großschreibung?
+
+    Klein an klein ("Sommerferien", "Herberger") ist nicht sicher, ebenso alles in Adressen und Links.
+    """
+    token = text[text.rfind(" ", 0, start) + 1:end] + text[end:].split(" ", 1)[0]
+    if "@" in token or "://" in token:
+        return False
+    before = text[start - 1:start]
+    if before.isalpha() and not (text[start].isupper() and (
+            before.islower() or before.isupper() and text[start + 1:start + 2].islower())):
+        return False
+    if text[end:end + 1] == "s" and not text[end + 1:end + 2].islower():
+        end += 1
+    after = text[end:end + 1]
+    return not after.isalpha() or after.isupper() and (text[end - 1].islower() or text[end + 1:end + 2].islower())
+
+
+def _replace_glued(text: str, old: "_GluedName", new: str, hold) -> Tuple[str, int]:
+    count = 0
+    kept = [match.span() for pattern in old.allowed for match in pattern.finditer(text)]
+
+    def replace(match):
+        nonlocal count
+        start, end = match.span()
+        # Frei stehende Wörter regeln die Wortgrenzen-Einträge (Groß/klein, gewöhnliche Wörter).
+        neighbours = match.string[max(0, start - 1):start] + match.string[end:end + 1]
+        if not any(c.isalnum() or c == "_" for c in neighbours) or not _is_delimited(match.string, start, end) or any(a <= start and end <= b for a, b in kept):
+            return match.group(0)
+        count += 1
+        # Das fehlende Leerzeichen zurückgeben, damit der Rücktausch den Ersatznamen wieder findet.
+        left = " " if match.string[start - 1:start].isalpha() else ""
+        right = " " if match.string[end:end + 1].isupper() else ""
+        return left + hold(new) + right
+
+    text = re.sub(re.escape(old), replace, text, flags=re.IGNORECASE)
+    return text, count
+
+
+def _leftover_words(text: str, replacements: List[Tuple[str, str]], profile: "AnonymProfile",
+                    hits: Iterable[str]) -> set:
+    """Schlusskontrolle: Was bliebe von Namen stehen? Jeder Treffer ist ganz ersetzt oder steht zum Prüfen da."""
+    taken = bytearray(len(text))
+    for old, _new in replacements:
+        if isinstance(old, _GluedName):
+            continue
+        for match in _term_pattern(old, ignore_case=False).finditer(text):
+            taken[match.start():match.end()] = b"\1" * len(match.group(0))
+    left = set()
+    for hit in dict.fromkeys(hits):
+        for found in re.finditer(re.escape(hit), text):
+            for word in re.finditer(r"[^\W\d_]{2,}", found.group(0)):
+                start = found.start() + word.start()
+                if (word.group(0).casefold() not in _NOT_A_NAME_PART | _PERSON_TITLES
+                        and not all(taken[start:start + len(word.group(0))])):
+                    left.add(word.group(0).casefold())
+
+    # Ohne Wortgrenze: eingetragene und erkannte Namensteile, die im Ergebnis noch irgendwo stecken.
+    result = _apply_replacements(text, replacements)[0]
+    for value in sorted({new for _old, new in replacements if new}, key=len, reverse=True):
+        result = result.replace(value, " ")
+    for pattern in _whitelist_patterns(profile.whitelist or []):
+        result = pattern.sub(" ", result)
+    result = unicodedata.normalize("NFC", result).casefold()
+    for key in profile.mappings.get("names", {}):
+        for part in re.findall(r"[^\W\d_]{5,}", unicodedata.normalize("NFC", key)):
+            if part.casefold() not in _NOT_A_NAME_PART and any(
+                    form.casefold() in result for form in [part, *_spelling_variants(part)]):
+                left.add(part.casefold())
+    return left
+
+
 def _names_a_person(match: "re.Match") -> bool:
     previous = re.search(r"([^\s<>]+)[ \t]+$", match.string[max(0, match.start() - 40):match.start()])
     word = previous.group(1).lstrip("([\"'„“") if previous else ""
@@ -842,6 +919,8 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str) -> Tuple[str
     """
     if not old:
         return text, 0
+    if isinstance(old, _GluedName):
+        return _replace_glued(text, old, new, hold)
     pattern = _term_pattern(old, ignore_case=False)
     # Addresses are replaced as whole identities. Replacing a name component
     # inside an allowed address corrupts it and can break the reverse mapping.
@@ -1911,25 +1990,37 @@ def _from_flowing_reading(name: str, text: str) -> str:
     return " ".join(_without_report_words(source.group(0)).split())
 
 
+_SEGMENT_GAP = r"</?[A-Za-z!][^<>]*>?|[<>]|[\t\r\n]|[ \u00a0]{2,}"
+
+
 def _joined_overlaps(names: List[str], text: str) -> List[str]:
     """Bereiche, in denen sich Treffer ueberschneiden ("Ottilie Maria" und "Maria Freitag"), als ein Name.
 
     Sonst wird der laengere ersetzt, der zweite passt danach nicht mehr und sein Rest bleibt stehen. Nur
     echte Ueberschneidung: Zwei Personen nebeneinander haben kein gemeinsames Zeichen und bleiben zwei.
     """
-    spans = sorted(match.span() for name in dict.fromkeys(names)
-                   for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+    whole, pieces = [], []
+    for name in dict.fromkeys(names):
+        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+            whole.append(match.span())
+            position = match.start()
+            # Zusätzlich je Abschnitt: Ein Bereich über Tag, Tab, Zeile oder Spaltenabstand passt später nirgends.
+            for piece in re.split(f"({_SEGMENT_GAP})", match.group(0)):
+                if re.search(r"[^\W\d_]", piece) and not re.fullmatch(_SEGMENT_GAP, piece):
+                    pieces.append((position, position + len(piece)))
+                position += len(piece)
     joined: List[str] = []
-    start = end = 0
-    members: set = set()
-    for left, right in [*spans, (len(text) + 1, len(text) + 1)]:
-        if left < end:
-            end = max(end, right)
-        else:
-            if members and text[start:end] not in members:
-                _append_unique(joined, text[start:end])
-            start, end, members = left, right, set()
-        members.add(text[left:right])
+    for spans in (whole, pieces):
+        start = end = 0
+        members: set = set()
+        for left, right in [*sorted(spans), (len(text) + 1, len(text) + 1)]:
+            if left < end:
+                end = max(end, right)
+            else:
+                if members and text[start:end] not in members:
+                    _append_unique(joined, text[start:end])
+                start, end, members = left, right, set()
+            members.add(text[left:right])
     return joined
 
 
@@ -3836,7 +3927,7 @@ class DocumentAnonymizer:
             confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
-        ner_names += _joined_overlaps([*ner_names, *found["table_row_names"]], text)
+        ner_names += _joined_overlaps([*ner_names, *found["table_row_names"], *(known_names or [])], text)
         found["ner_person_names"] = ner_names
         rejected.update(_split_off_surnames(ner_names, text))
         rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
@@ -4520,10 +4611,14 @@ class DocumentAnonymizer:
         )
         left = {word for word in profile.word_names
                 if any(not _names_a_person(m) for m in _term_pattern(word, ignore_case=False).finditer(text))}
-        self._review_count = len(left | set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
+        self._add_scanned_mappings(profile.mappings, scanned, whitelist=profile.whitelist, source_text=text)
+        review = left | (set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
+        review = {word.casefold() for word in review} | _leftover_words(
+            text, self._sorted_replacements(profile), profile,
+            [*scanned["ner_person_names"], *scanned["table_row_names"]])
+        self._review_count = len(review)
         if self._review_count:
             logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
-        self._add_scanned_mappings(profile.mappings, scanned, whitelist=profile.whitelist, source_text=text)
         profile.identity_terms = sorted(set(profile.identity_terms or []) | set(
             self._scan_identity_terms(scanned, profile.whitelist, text)
         ))
@@ -4921,7 +5016,17 @@ class DocumentAnonymizer:
                     all_replacements.setdefault(variant, value)
         ordered = sorted(all_replacements.items(), key=lambda x: len(x[0]), reverse=True)
         guarded = set(profile.word_names)
-        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered]
+        # Danach dieselben eingetragenen Namen ohne Wortgrenze; Ersetztes ist dann schon geschützt.
+        allowed = tuple(_whitelist_patterns(profile.whitelist or []))
+        glued = []
+        for old, new in ordered:
+            if (len(old) >= 5 and old.isalpha() and old not in guarded and old.casefold() not in _NOT_A_NAME_PART
+                    and not PLACEHOLDER_PATTERN.fullmatch(new)):
+                name = _GluedName(old)
+                name.allowed = allowed
+                glued.append((name, new))
+        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered] + glued + [
+            (str(old), new) for old, new in glued]  # was das Trennen erst freigelegt hat ("OttilieKranewitter")
 
     def _anonymize_eml(self, path: Path, profile: AnonymProfile) -> Tuple[bool, int]:
         """
