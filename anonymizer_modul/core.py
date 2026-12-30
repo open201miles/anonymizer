@@ -137,6 +137,9 @@ class AnonymProfile:
     # Für den Rücktausch, je Datei: neuer relativer Pfad -> {"path": alter Pfad, "sheets"/"ids": {neu: alt}}.
     # "" = nicht eindeutig. Enthält Klarnamen, steht deshalb nur im verschlüsselten Schlüssel.
     restore: Dict[str, dict] = field(default_factory=dict)
+    # Seit dem letzten Speichern kam durch eine Einzeldatei etwas dazu: Schlüssel neu speichern (encrypt_key_file),
+    # sonst ist der Rücktausch unvollständig. Wird nicht mitgespeichert.
+    key_unsaved: bool = field(default=False, compare=False)
 
     def validate_reverse_mapping(self) -> None:
         """Check this snapshot without changing it or exposing its values.
@@ -2642,16 +2645,44 @@ def _rename_identifiers(path: Path, renames: Dict[str, Dict[str, str]]) -> None:
         temp_path.unlink(missing_ok=True)
 
 
-def _restore_entry(profile: "AnonymProfile", key: str) -> dict:
-    """Eintrag zu einer Datei; ohne genauen Treffer die gleichnamigen, soweit sie sich nicht widersprechen."""
-    key = unicodedata.normalize("NFC", key)
-    if key in profile.restore:
-        return profile.restore[key]
-    entry: dict = {}
-    for name, other in profile.restore.items():
-        if name.rsplit("/", 1)[-1] == key.rsplit("/", 1)[-1]:
-            _merge_restore(entry, other)
-    return entry
+def _restore_entry(profile: "AnonymProfile", key: str, present: set) -> Tuple[dict, set]:
+    """Zuordnung am Inhalt finden, nicht am Dateinamen: Dateien werden vor und nach der KI umbenannt.
+
+    present = {(Gruppe, Bezeichner)} der Datei. Liefert ({(Gruppe, neu): alt}, was fehlt oder mehrdeutig ist);
+    "" heißt: mehrere Einträge widersprechen sich, nicht raten.
+    """
+    def items(entry: dict) -> dict:
+        return {(group, new): old for group in ("sheets", "ids") for new, old in entry.get(group, {}).items()}
+
+    entries = [items(entry) for entry in profile.restore.values()]
+    known = present & {item for entry in entries for item in entry}
+    named = items(profile.restore.get(unicodedata.normalize("NFC", key), {}))
+    if known and set(named) == known:  # Name und Inhalt passen zusammen
+        pool = [named]
+    else:
+        pool = [e for e in entries if known and set(e) == known] or [e for e in entries if known & set(e)]
+        if known & set(named):
+            pool.append(named)
+    merged: dict = {}
+    for entry in pool:
+        for item, old in entry.items():
+            merged[item] = old if merged.get(item, old) == old else ""
+    expected = set(named or (pool[0] if len(pool) == 1 else {}))
+    lost = (expected - present) | {item for item in known if not merged.get(item)}
+    return {item: old for item, old in merged.items() if old and item in present}, lost
+
+
+_PLACEHOLDER_IN_IDENTIFIER = re.compile(r"[A-Z]+(?:_[A-Z]+)*_\d+_ANON")
+
+
+def _still_replaced(path: Path, profile: "AnonymProfile") -> set:
+    """Bezeichner, die nach dem Rücktausch noch einen Ersatzwert oder Platzhalter tragen."""
+    words = {word.casefold() for value in (profile.tarnname, *profile.mappings.get("names", {}).values())
+             if not _PLACEHOLDER_IN_IDENTIFIER.search(value or "") for word in re.findall(r"[^\W\d_]{3,}", value or "")}
+    patterns = [re.escape(w) if len(w) > 3 else rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])" for w in words]
+    return {value for _kind, value in _identifiers(path)
+            if _PLACEHOLDER_IN_IDENTIFIER.search(value)
+            or any(re.search(pattern, value.casefold()) for pattern in patterns)}
 
 
 def _merge_restore(entry: dict, other: dict) -> None:
@@ -3080,6 +3111,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
 
     # Hidden-Attribut setzen (Schutz vor versehentlichem Zugriff)
     _set_hidden_attribute(path)
+    profile.key_unsaved = False
 
     return path
 
@@ -4735,6 +4767,9 @@ class DocumentAnonymizer:
                 entry["path"] = source.name
             if entry:
                 _merge_restore(profile.restore.setdefault(unicodedata.normalize("NFC", result[2].name), {}), entry)
+            if not profile.key_unsaved:
+                logger.warning("Der Schlüssel muss neu gespeichert werden, sonst ist der Rücktausch unvollständig.")
+            profile.key_unsaved = True
         return result
 
     @staticmethod
@@ -4988,6 +5023,7 @@ class DocumentAnonymizer:
             claimed: Dict[str, str] = {}
             restore: Dict[str, dict] = {}
             kept = dict(profile.restore)  # die Läufe über die Arbeitskopien tragen sonst deren Namen ein
+            profile.key_unsaved = True  # der Lauf speichert selbst, keine Warnung je Datei
             for index, filepath in enumerate(files, start=1):
                 self._progress.current_file = f"file-{index}"
                 self._progress.processed_files += 1
@@ -5661,8 +5697,9 @@ class DocumentDeanonymizer:
         """
         De-anonymisiert eine einzelne Datei (umgekehrte Mappings). root wie beim Anonymisieren.
 
-        Blattnamen, Textmarken und definierte Namen kommen aus profile.restore (Schlüssel: restore_key, sonst der
-        Dateiname). self.unrestored zählt, was dort steht, aber nicht mehr zu finden ist.
+        Blattnamen, Textmarken und definierte Namen kommen aus profile.restore, gefunden über den Inhalt
+        (restore_key, sonst der Dateiname, entscheidet nur mit). self.unrestored zählt, was nicht wiederfindbar oder
+        mehrdeutig ist oder danach noch einen Ersatzwert trägt.
         """
         # Umgekehrte Mappings erstellen
         reverse_profile = AnonymProfile(
@@ -5685,19 +5722,18 @@ class DocumentDeanonymizer:
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
         anon.keep_images = True
-        entry = _restore_entry(profile, restore_key or Path(filepath).name)
+        self.unrestored = 0
+        office = Path(filepath).suffix.lower() in (".docx", ".xlsx")
+        lost: set = set()
 
         def restore(work, p):
-            if Path(work).suffix.lower() in (".docx", ".xlsx"):
-                present: Dict[str, set] = {"sheets": set(), "ids": set()}
-                for kind, value in _identifiers(Path(work)):
-                    present["sheets" if kind == "sheet" else "ids"].add(value)
-                renames = {}
-                for group, found in present.items():
-                    stored = entry.get(group, {})
-                    renames[group] = {new: old for new, old in stored.items() if old and new in found}
-                    self.unrestored += len(stored) - len(renames[group])
-                if any(renames.values()):
+            if office:
+                present = {("sheets" if kind == "sheet" else "ids", value) for kind, value in _identifiers(Path(work))}
+                found, missing = _restore_entry(profile, restore_key or Path(filepath).name, present)
+                lost.update(new for _group, new in missing)
+                renames = {group: {new: old for (g, new), old in found.items() if g == group}
+                           for group in ("sheets", "ids")}
+                if found:
                     _rename_identifiers(Path(work), renames)
             return anon._apply_profile_to_file_with_output(work, p, verify_anonymized_output=False)
 
@@ -5715,7 +5751,11 @@ class DocumentDeanonymizer:
             return False, 0
         if not success:
             self.rejection_reason = "Die Datei konnte nicht zurückgesetzt werden"
-        elif self.unrestored:
+            return False, 0
+        if office:
+            lost |= _still_replaced(source, profile)
+        self.unrestored = len(lost)
+        if self.unrestored:
             logger.warning("%d Blattnamen, Textmarken oder definierte Namen nicht wiederhergestellt; bitte prüfen.",
                            self.unrestored)
         return success, count
