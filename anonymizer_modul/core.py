@@ -2393,7 +2393,25 @@ _IO_FAILED = "Die Datei konnte nicht gelesen oder geschrieben werden (Rechte ode
 
 
 def _outside(path, root) -> bool:
-    return root is not None and not _is_relative_to(_entry_path(path), _entry_path(root, whole=True))
+    if root is None:
+        return False
+    top = _entry_path(root, whole=True)
+
+    def is_top(folder: Path) -> bool:
+        try:
+            return os.path.samefile(folder, top)
+        except OSError:
+            return False
+
+    return not any(map(is_top, _entry_path(path).parents))
+
+
+def _copy_without_following(source: Path, target: Path) -> None:
+    """Wird die Datei nach der Prüfung gegen eine Verknüpfung getauscht, wird sie nicht gelesen."""
+    _reject_symlink(source)  # Windows kennt O_NOFOLLOW nicht
+    handle = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(handle, "rb") as stream, open(target, "wb") as copy:
+        shutil.copyfileobj(stream, copy)
 
 
 def _reject_symlink(path: Path, *, allow_missing_leaf: bool = False) -> None:
@@ -3165,7 +3183,8 @@ def _publish_tree_atomically(staging: Path, destination: Path) -> None:
         shutil.copytree(staging, candidate)
         if destination.exists():
             if not destination.is_dir() or any(destination.iterdir()):
-                raise ValueError("Destination must remain absent or empty until publication")
+                raise ValueError("Der Zielordner ist inzwischen nicht mehr leer. "
+                                 "Nächster Schritt: einen leeren oder neuen Ordner wählen und noch einmal starten.")
             destination.rmdir()
         os.replace(candidate, destination)
     finally:
@@ -3240,6 +3259,22 @@ _SHORT_PASSWORD = ("Das Passwort braucht mindestens 12 Zeichen. Nächster Schrit
 ALLOW_SYNCED_KEY_READ = False
 
 
+_KEY_IN_THE_WAY = ("Dort liegt schon eine Schlüsseldatei, die dieser Schlüssel nicht ersetzen darf (anderer Fall, "
+                   "anderes Passwort oder Zuordnungen würden fehlen). Nächster Schritt: anderen Dateinamen wählen oder "
+                   "die alte Datei vorher wegräumen.")
+
+
+def _may_replace_key(path: Path, profile: AnonymProfile, password: str) -> bool:
+    """Nur derselbe Fall mit demselben Passwort, und nichts, was die alte Datei kennt, darf verloren gehen."""
+    try:
+        old = decrypt_key_file(str(path), password)
+    except Exception:
+        return False
+    return old.client_id == profile.client_id and set(old.restore) <= set(profile.restore) and all(
+        profile.mappings.get(category, {}).get(key) == value
+        for category, mapping in old.mappings.items() for key, value in mapping.items())
+
+
 def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) -> Path:
     """
     Speichert das AnonymProfile authentifiziert mit Fernet verschlüsselt.
@@ -3283,6 +3318,8 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     _reject_symlink(path, allow_missing_leaf=True)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(path.parent)
+    if path.exists() and not _may_replace_key(path, profile, password):
+        raise FileExistsError(_KEY_IN_THE_WAY)
     _clear_hidden_attribute(path)  # Falls Datei existiert und Hidden ist
 
     temp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
@@ -5258,7 +5295,7 @@ class DocumentAnonymizer:
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     claim_output_name(claimed, staged, filepath, check_disk=True)
                     raw = Path(staging_dir).resolve() / f"raw-{index}{suffix}"
-                    shutil.copyfile(filepath, raw)
+                    _copy_without_following(filepath, raw)
                     success, count, output = self.anonymize_file_with_output(str(raw), profile)
                     if not success or output is None:
                         raise ValueError("no verified output")
@@ -5897,7 +5934,8 @@ def _without_own_values(found: Dict[str, List[str]], profile: "AnonymProfile") -
 
     def foreign(finding: str) -> bool:
         # auch ein Teilstueck eines Ersatzwerts (z. B. die Postleitzahl der Ersatzadresse) ist ein eigener Wert
-        part = re.compile(r"(?<!\w)" + re.escape(finding) + r"(?!\w)", re.IGNORECASE)
+        # ohne Satzzeichen am Ende: aus "Tarnort D" plus Satzpunkt liest die Erkennung sonst "Tarnort D."
+        part = re.compile(r"(?<!\w)" + re.escape(finding.rstrip(" .,;:")) + r"(?!\w)", re.IGNORECASE)
         if any(part.search(value) for value in own):
             return False
         for pattern in patterns:
@@ -6078,7 +6116,7 @@ class DocumentDeanonymizer:
                     seen.add(rel)
                     staged_file = staging / rel
                     staged_file.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(filepath, staged_file)
+                    _copy_without_following(filepath, staged_file)
 
                     if filepath.suffix.lower() in copy_only_suffixes:
                         continue

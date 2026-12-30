@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Behoben
+- `root=` vergleicht Ordner statt Zeichenketten (Umlaute in NFC/NFD, Groß-/Kleinschreibung, Verknüpfungen). `encrypt_key_file()` ersetzt eine vorhandene Schlüsseldatei nur noch für denselben Fall mit demselben Passwort und ohne Verlust, sonst `FileExistsError`. Der eigene Ersatzort mit Satzpunkt gilt nicht mehr als neuer Name (ließ etwa jeden zwanzigsten Lauf der Nachprüfung anschlagen). Der Ordnerlauf liest keine nachträglich eingetauschte Verknüpfung.
 - Ordnerlauf und Rücktausch übergehen die Sperrdateien von Office (`~$…`). Eine nicht verarbeitbare Datei wird mit Namen genannt. Werden zwei Schreibweisen eines Namens zum selben Dateinamen, wird durchgezählt statt abgebrochen. Eine Excel-Datei, die nur ein Bild enthält, wird abgelehnt.
 - `anonymizer deanonymize` endet mit 3, wenn veröffentlicht, aber etwas nicht übernommen wurde (1 = nichts veröffentlicht).
 - Namen ohne Wortgrenze („KranewitterMathe“ aus PDF-Tabellen, „JKranewitter“) werden ersetzt, wenn sie sich klar abheben und der Rücktausch sie exakt wiederfindet; eingefügt wird nichts. In Adressen, Pfaden, Formeln, Code und in anderer Schreibweise bleiben sie stehen und stehen mit Fundstelle auf der Prüfliste. Jeder Treffer des Sprachmodells ist am Ende ganz ersetzt oder steht auf der Prüfliste; überschneidende Treffer werden nicht über Tags, Zeilen oder Spalten hinweg verbunden.
