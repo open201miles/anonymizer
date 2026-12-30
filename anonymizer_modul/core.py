@@ -3023,6 +3023,9 @@ def _unread_content_reason(path: Path) -> str:
                         or (suffix == ".xlsx" and "/printersettings/" in name)):
                     continue
                 return "enthält einen Teil, der nicht gelesen wird, z. B. eine eingebettete Datei"
+            # z. B. ein eingescanntes Blatt: ohne die Bilder bliebe nichts übrig
+            if suffix == ".docx" and DOCX_AVAILABLE and not _docx_text(Document(str(path))).strip():
+                return "enthält keinen lesbaren Text, z. B. nur Bilder"
     except Exception:
         return "nicht prüfbar, ob die Datei ungelesene Teile enthält"
     return ""

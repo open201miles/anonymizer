@@ -685,3 +685,16 @@ def test_xlsx_picture_part_does_not_block_and_does_not_survive(tmp_path: Path):
     profile = anonymizer.create_profile(NAME, "01.02.2016")
     assert anonymizer.anonymize_file(str(path), profile)[0], anonymizer.rejection_reason
     assert not any(b"Zwetschgenbaum" in data for data in _parts(path).values())
+
+
+def test_docx_with_nothing_but_a_picture_is_refused(tmp_path: Path):
+    path = _docx_with_logo(tmp_path)
+    docx = pytest.importorskip("docx")
+    document = docx.Document(str(path))
+    document.paragraphs[0].text = ""
+    document.save(str(path))
+    before = path.read_bytes()
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    assert not anonymizer.anonymize_file(str(path), anonymizer.create_profile(NAME, "01.02.2016"))[0]
+    assert "keinen lesbaren Text" in anonymizer.rejection_reason
+    assert path.read_bytes() == before
