@@ -127,3 +127,12 @@ def test_a_broken_shared_file_is_explained(tmp_path: Path, monkeypatch, capsys):
                                            ("Oyelaran weil", False), ("Ehrlich", False)])
 def test_lowercase_filler_is_never_a_name_by_itself(word, expected):
     assert core._is_probably_a_word(word, word) is expected
+
+
+def test_a_marked_word_is_still_replaced_after_a_title(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ANONYMIZER_HOME", str(tmp_path / "home"))
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(NAME, "01.02.2016")
+    assert mark_not_a_name(["Sommer"], profile) == ["Sommer"]
+    review(tmp_path / "a.txt", "Herr Sommer kam dazu.\n", profile)
+    assert "Sommer" not in (tmp_path / "a.txt").read_text(encoding="utf-8")
+    assert not profile.whitelist
