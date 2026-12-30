@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
+- DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP und SVG werden durch eine leere Fläche ersetzt, die Bildbeschreibungen und die QuickInfo von Links auf Bildern geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
+- Jede Ablehnung nennt in `rejection_reason` einen Grund in einem Satz, auch bei eingebetteter Datei, Makro, nicht entfernbarem Bildformat, unbekanntem Dateiformat oder unlesbarer Datei.
+- `_inline_picture_reason()`: Hinweis „eingebettetes Bild“ für Mails auf Wegen, die nur den Text lesen.
 - Überschneiden sich zwei Namenstreffer (z. B. „Ottilie Maria“ und „Maria Freitag“), wird der ganze Bereich ersetzt; vorher blieb ein Rest ohne Meldung stehen.
 - Word öffnet anonymisierte und zurückgetauschte `.docx` wieder: Beim Ersetzen gingen Namensraum-Deklarationen verloren. Teile ohne Treffer bleiben Byte für Byte unverändert, geänderte behalten Präfixe und Deklarationen.
 - Namen, die nur das Modell findet, bleiben seltener still stehen: Gesucht wird zusätzlich in einer Lesart, in der ein einzelner Zeilenumbruch oder ein Spaltenabstand wie ein Leerzeichen zählt (Leerzeile bleibt Grenze; Zellen untereinander werden nicht verbunden). Steht nach der Ersetzung ein Nachname nur durch ein Tag oder eine Spalte vom Vornamen getrennt, erscheint er in der Prüfliste. Ebenso großgeschriebene Wörter, die in einer eigenen Zeile, Zelle oder Spalte neben einem Namen stehen.

@@ -10,6 +10,7 @@ AES-verschlüsselt in einer lokalen Schlüsseldatei. Formate: .docx, .doc, .txt,
 Abhängigkeiten: siehe pyproject.toml (cryptography, defusedxml; Extras docx, excel, pdf, ner).
 """
 
+import base64
 import hashlib
 import html
 import itertools
@@ -2318,31 +2319,79 @@ def _validate_archive(path: Path) -> List[zipfile.ZipInfo]:
         return infos
 
 
-def _has_unverified_package_content(
-    path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None
-) -> bool:
-    """True wenn die OOXML-Datei unverifizierten Medien-/Makroinhalt enthaelt.
+# Bilder, die durch eine leere Fläche ersetzt werden können. Andere Medien (EMF, WMF, TIFF,
+# HD-Foto, Video) bleiben gesperrt.
+_BLANKABLE_MEDIA = re.compile(r"(?:word|xl)/media/image\d*\.((?i:png|jpe?g|gif|bmp|svg))")
+_BLANK_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4zwAAAgEBADK6K5IAAAAASUVORK5CYII=")
+_BLANK_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+# Bildbeschreibung (Alternativtext, Dateiname) an Zeichnungs- und VML-Elementen
+_PICTURE_TAG = re.compile(
+    rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata|hlinkClick|hlinkHover)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
+_PICTURE_ATTR = re.compile(rb"""(\s(?:descr|title|alt|o:title|name|tooltip)=)("[^"]*"|'[^']*')""")
 
-    word/media|xl/media-Eintraege gelten als verifiziert, wenn ihr SHA-256
-    byte-identisch in trusted_media_hashes vorkommt (siehe
-    _load_trusted_template_media_hashes). Embeddings/ActiveX-Eintraege und
-    VBA-/OLE-Payloads bleiben davon unberuehrt und sperren immer.
+
+def _blocked_package_reason(path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None) -> str:
+    """Grund, warum eine DOCX/XLSX wegen Medien, Einbettungen oder Makros gesperrt ist; sonst "".
+
+    Gewöhnliche Bilder sperren nicht, sie werden beim Anonymisieren geleert. Medien, deren SHA-256
+    in trusted_media_hashes steht (siehe _load_trusted_template_media_hashes), bleiben erhalten.
+    Einbettungen, ActiveX, VBA- und OLE-Inhalte sperren immer.
     """
     infos = _validate_archive(path)
     with zipfile.ZipFile(path, "r") as archive:
         for info in infos:
             name = info.filename.replace("\\", "/").lstrip("/")
-            if name.casefold().endswith(("vbaproject.bin", ".ole")):
-                return True
-            if name.startswith(_TRUSTED_MEDIA_PREFIXES):
-                if trusted_media_hashes and hashlib.sha256(
-                    archive.read(info)
-                ).hexdigest() in trusted_media_hashes:
-                    continue
-                return True
-            if name.startswith(_UNVERIFIED_PACKAGE_PREFIXES):
-                return True
-    return False
+            if info.is_dir():
+                continue
+            if name.casefold().endswith(("vbaproject.bin", ".ole")) or (
+                    name.startswith(_UNVERIFIED_PACKAGE_PREFIXES)
+                    and not name.startswith(_TRUSTED_MEDIA_PREFIXES)):
+                return "enthält eine eingebettete Datei oder ein Makro, das nicht gelesen wird"
+            if (name.startswith(_TRUSTED_MEDIA_PREFIXES) and not _BLANKABLE_MEDIA.fullmatch(name)
+                    and not (trusted_media_hashes and hashlib.sha256(
+                        archive.read(info)).hexdigest() in trusted_media_hashes)):
+                return "enthält ein Bild oder Video in einem Format, das nicht entfernt werden kann"
+    return ""
+
+
+def _blank_package_images(path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None) -> int:
+    """Ersetzt Bilder einer DOCX/XLSX durch eine leere Fläche und leert deren Beschreibungen.
+
+    Auf einem Bild kann ein Name stehen, und niemand liest es. Liefert die Zahl der Bilder.
+    """
+    with zipfile.ZipFile(path, "r") as archive:
+        blank = {}
+        for info in _validate_archive(path):
+            match = _BLANKABLE_MEDIA.fullmatch(info.filename)
+            if match and not (trusted_media_hashes and hashlib.sha256(
+                    archive.read(info)).hexdigest() in trusted_media_hashes):
+                blank[info.filename] = _BLANK_SVG if match.group(1).lower() == "svg" else _BLANK_PNG
+    if not blank:
+        return 0
+
+    def empty(tag):
+        return _PICTURE_ATTR.sub(
+            lambda a: a.group(1) + (b'"Bild"' if a.group(1).strip() == b"name=" else b'""'), tag.group(0))
+
+    fd, temp_name = tempfile.mkstemp(prefix="anonymizer_ooxml_", suffix=path.suffix)
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        with zipfile.ZipFile(path, "r") as source, zipfile.ZipFile(
+            temp_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True
+        ) as target:
+            for info in source.infolist():
+                data = blank.get(info.filename)
+                if data is None:
+                    data = source.read(info)
+                    if info.filename.casefold().endswith((".xml", ".vml")):
+                        data = _PICTURE_TAG.sub(empty, data)
+                target.writestr(info, data)
+        shutil.copy2(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return len(blank)
 
 
 def _load_trusted_template_media_hashes(
@@ -2869,12 +2918,22 @@ _ATTR_DATA_IMAGE = re.compile(
     re.IGNORECASE)
 
 
+def _inline_picture_reason(path: Path) -> str:
+    """Hinweis für den lokalen Weg: Ein eingebettetes Bild liest dort niemand."""
+    if path.suffix.lower() != ".eml":
+        return ""
+    message = _BytesParser(policy=_email_policy.default).parsebytes(path.read_bytes())
+    in_markup = any("data:image/" in str(part.get_content()).lower() for part in message.walk()
+                    if part.get_content_type() == "text/html")
+    return "eingebettetes Bild" if _inline_images(message) or in_markup else ""
+
+
 def _rejection_category(text: str, profile) -> str:
     """Grund einer Ablehnung durch die Rest-Pruefung, als Kategorie ohne den Namen."""
     names = (name for name in profile.mappings.get("names", {}) if name[:1].isupper() and " " not in name)
     if any(re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text) for name in names):
         return "Ein Namensteil kommt auch als gewöhnliches Wort vor"
-    return "Nicht sicher anonymisierbar (Rest-Prüfung oder ungeprüfter Inhalt)"
+    return "Nach dem Ersetzen könnte noch ein Name oder eine andere persönliche Angabe im Text stehen"
 
 
 def _strip_html_images(markup: str, alts: set) -> Tuple[str, int]:
@@ -2983,6 +3042,9 @@ def _unread_content_reason(path: Path) -> str:
                         or (suffix == ".xlsx" and "/printersettings/" in name)):
                     continue
                 return "enthält einen Teil, der nicht gelesen wird, z. B. eine eingebettete Datei"
+            # z. B. ein eingescanntes Blatt: ohne die Bilder bliebe nichts übrig
+            if suffix == ".docx" and DOCX_AVAILABLE and not _docx_text(Document(str(path))).strip():
+                return "enthält keinen lesbaren Text, z. B. nur Bilder"
     except Exception:
         return "nicht prüfbar, ob die Datei ungelesene Teile enthält"
     return ""
@@ -3532,6 +3594,8 @@ class DocumentAnonymizer:
         self._used_names: set = set()
         self.require_ner = require_ner
         self.allow_unverified_media = allow_unverified_media
+        self.keep_images = False  # True nur beim Zurücksetzen: dort bleiben Bilder stehen
+        self._removed_images = 0
         # ENV-Fallback nur wenn kein expliziter Parameter uebergeben wurde.
         resolved_template = trusted_template_path or os.environ.get(
             "ANONYMIZER_TRUSTED_TEMPLATE"
@@ -4028,10 +4092,18 @@ class DocumentAnonymizer:
     def extract_text_from_file_strict(self, filepath: str, *, require_content: bool = True) -> str:
         return self._extract_text_from_file(filepath, strict=True, require_content=require_content)
 
+    def _package_reason(self, path: Path) -> str:
+        if path.suffix.lower() not in (".docx", ".xlsx") or self.allow_unverified_media:
+            return ""
+        try:
+            return _blocked_package_reason(path, self.trusted_media_hashes)
+        except (ValueError, OSError, zipfile.BadZipFile):
+            return "beschädigt oder in einem unbekannten Format"
+
     def unreadable_reason(self, filepath) -> str:
         try:
             self.extract_text_from_file_strict(str(filepath))
-            return _unread_content_reason(Path(filepath))
+            return _unread_content_reason(Path(filepath)) or self._package_reason(Path(filepath))
         except Exception as exc:
             detail = f"{exc} {exc.__cause__ or ''}"
         for marker, reason in (
@@ -4271,6 +4343,7 @@ class DocumentAnonymizer:
         self.rejection_reason = ""  # Kategorie ohne Namen, warum die letzte Datei abgelehnt wurde
         source = Path(filepath)
         if source.suffix.lower() not in SUPPORTED_SUFFIXES:
+            self.rejection_reason = "Dieses Dateiformat wird nicht unterstützt"
             return False, 0, None
         if _residual_originals(source.name, _collect_replacements(profile)):
             # Ein identifizierender Dateiname wird nicht als Erfolg ausgegeben (anonymize_folder benennt um).
@@ -4279,8 +4352,9 @@ class DocumentAnonymizer:
         try:
             source = _validate_regular_input(source)
         except (OSError, ValueError):
+            self.rejection_reason = "Die Datei fehlt oder ist keine gewöhnliche Datei"
             return False, 0, None
-        reason = _unread_content_reason(source)
+        reason = _unread_content_reason(source) or self._package_reason(source)
         if reason:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             self.rejection_reason = reason
@@ -4322,6 +4396,7 @@ class DocumentAnonymizer:
                     logger.warning("%d eingebettete Bilder wurden entfernt.", self._removed_images)
             text = self.extract_text_from_file_strict(filepath)
         except Exception:
+            self.rejection_reason = self.unreadable_reason(filepath)
             if Path(filepath).suffix.lower() in _WORKING_COPY_SUFFIXES:
                 Path(filepath).unlink(missing_ok=True)
             return False, 0, None
@@ -4395,6 +4470,12 @@ class DocumentAnonymizer:
         original = path.read_bytes() if path.suffix.lower() == ".docx" else None
         if path.suffix.lower() in (".docx", ".xlsx"):
             # Kommentare, Eigenschaften, Diagramme: vorher zählen, der Lauf über den Fließtext zählt sie nicht.
+            if not self.keep_images and not self._package_reason(path):
+                blanked = 0 if self.allow_unverified_media else _blank_package_images(
+                    path, self.trusted_media_hashes)
+                if blanked:
+                    self._removed_images += blanked
+                    logger.warning("%d eingebettete Bilder wurden entfernt.", blanked)
             extra = _replace_mapped_text(_extract_ooxml_package_text(path), self._sorted_replacements(profile))[1]
             # Vor dem Fließtext, weil dessen Schlusskontrolle das ganze Paket liest.
             _sanitize_ooxml_package(path, self._sorted_replacements(profile))
@@ -4407,12 +4488,8 @@ class DocumentAnonymizer:
         """Formate, die am selben Pfad bleiben (oder fail-closed entfernt werden)."""
         suffix = path.suffix.lower()
 
-        if suffix in (".docx", ".xlsx") and not self.allow_unverified_media:
-            try:
-                if _has_unverified_package_content(path, self.trusted_media_hashes):
-                    return False, 0
-            except (ValueError, zipfile.BadZipFile):
-                return False, 0
+        if self._package_reason(path):
+            return False, 0
         if suffix == ".docx":
             return self._anonymize_docx(path, profile)
         elif suffix == ".txt" or suffix == ".md":
@@ -5181,6 +5258,7 @@ class DocumentDeanonymizer:
 
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
+        anon.keep_images = True
         try:
             source = _validate_regular_input(Path(filepath))
         except (OSError, ValueError):
