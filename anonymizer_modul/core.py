@@ -2171,7 +2171,7 @@ def get_local_keys_dir() -> Path:
     """
     env_override = os.environ.get("ANONYMIZER_KEYS_DIR")
     if env_override:
-        keys_dir = Path(env_override).expanduser()
+        keys_dir = _entry_path(env_override)
         if _is_cloud_path(keys_dir):
             raise ValueError("ANONYMIZER_KEYS_DIR must not point to a cloud-synced location")
         _reject_symlink(keys_dir, allow_missing_leaf=True)
@@ -2187,7 +2187,7 @@ def get_local_keys_dir() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")))
     else:
         base = Path.home() / ".local" / "share"
-    keys_dir = base / "anonymizer" / "keys"
+    keys_dir = _entry_path(base / "anonymizer" / "keys")
     if _is_cloud_path(keys_dir):
         raise ValueError("Resolved key directory is cloud-synced")
     _reject_symlink(keys_dir, allow_missing_leaf=True)
@@ -2209,7 +2209,7 @@ _MAX_ARCHIVE_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 _MAX_ARCHIVE_RATIO = 200
 _CLOUD_PATH_MARKERS = (
     "onedrive", "dropbox", "google drive", "googledrive", "icloud drive",
-    "box sync", "nextcloud",
+    "box sync", "nextcloud", "mobile documents",  # iCloud Drive auf macOS
 )
 _UNVERIFIED_PACKAGE_PREFIXES = (
     "word/media/", "word/embeddings/", "word/activeX/",
@@ -2264,6 +2264,26 @@ def _is_link_like(path: Path) -> bool:
     return bool(attributes & reparse_flag)
 
 
+def _entry_path(path, *, whole: bool = False) -> Path:
+    """Den gewählten Pfad einmal am Eingang auflösen (macOS: /tmp, /var, ~/OneDrive sind Verknüpfungen).
+
+    Danach wird nur noch das Ergebnis benutzt. Der letzte Name bleibt, wie er ist (außer mit whole), damit eine
+    gewählte Datei oder ein Ziel, das selbst eine Verknüpfung ist, weiter abgelehnt wird.
+    """
+    path = Path(path).expanduser()
+    if whole or path.name in ("", ".."):
+        return Path(os.path.realpath(path))
+    return Path(os.path.realpath(path.parent)) / path.name
+
+
+_OUTSIDE_ROOT = "Die Datei liegt außerhalb des gewählten Ordners"
+_IO_FAILED = "Die Datei konnte nicht gelesen oder geschrieben werden (Rechte oder freien Speicher prüfen)"
+
+
+def _outside(path, root) -> bool:
+    return root is not None and not _is_relative_to(_entry_path(path), _entry_path(root, whole=True))
+
+
 def _reject_symlink(path: Path, *, allow_missing_leaf: bool = False) -> None:
     """Reject link-like components so checks and writes address one object."""
     candidate = path.expanduser().absolute()
@@ -2286,6 +2306,7 @@ def _validate_client_id(client_id: str) -> str:
 
 
 def _validate_regular_input(path: Path) -> Path:
+    path = _entry_path(path)
     _reject_symlink(path)
     if not path.is_file():
         raise ValueError("Input must be an existing regular file")
@@ -2987,6 +3008,11 @@ def _derive_key(password: str, salt: bytes) -> bytes:
 # Aufbau der Schlüsseldatei. Höher zählen, sobald eine ältere Fassung sie falsch lesen würde.
 _KEY_LAYOUT = 2
 
+_SHORT_PASSWORD = ("Das Passwort braucht mindestens 12 Zeichen. Nächster Schritt: ein längeres wählen. "
+                   "Vorhandene Schlüssel lassen sich weiter mit ihrem alten Passwort öffnen.")
+# Nur für Anwendungen mit Altbestand: vorhandene Schlüssel auch aus synchronisierten Ordnern lesen.
+ALLOW_SYNCED_KEY_READ = False
+
 
 def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) -> Path:
     """
@@ -3000,7 +3026,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
     if not isinstance(password, str) or len(password) < 12:
-        raise ValueError("Password must contain at least 12 characters")
+        raise ValueError(_SHORT_PASSWORD)
 
     # Profil als JSON serialisieren
     data = {
@@ -3024,9 +3050,10 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
     encrypted = fernet.encrypt(plaintext)
 
     # Speichern: Salt (16 Bytes fest) + verschlüsselte Daten
-    path = Path(output_path).expanduser()
+    path = _entry_path(output_path)
     if _is_cloud_path(path):
-        raise ValueError("Encrypted key files must not be written to cloud-synced paths")
+        raise ValueError("Neue Schlüssel dürfen nicht in einem synchronisierten Ordner liegen (z. B. OneDrive). "
+                         "Nächster Schritt: einen lokalen Ordner wählen.")
     _reject_symlink(path, allow_missing_leaf=True)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(path.parent)
@@ -3068,9 +3095,10 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("cryptography-Paket nicht installiert: pip install cryptography")
 
-    path = Path(key_path).expanduser()
-    if _is_cloud_path(path):
-        raise ValueError("Encrypted key files must not be read from cloud-synced paths")
+    path = _entry_path(key_path)
+    if _is_cloud_path(path) and not ALLOW_SYNCED_KEY_READ:
+        raise ValueError("Dieser Schlüssel liegt in einem synchronisierten Ordner. "
+                         "Nächster Schritt: die Datei in einen lokalen Ordner verschieben.")
     path = _validate_regular_input(path)
     if path.stat().st_size > _MAX_KEY_FILE_BYTES:
         raise ValueError("Key file exceeds the 10 MiB safety limit")
@@ -3891,6 +3919,9 @@ class DocumentAnonymizer:
         3. Schluessel wird AES-verschluesselt gespeichert
     """
 
+    # Zielordner von anonymize_folder ohne output_folder; None = ANONYMIZER_HOME/klienten
+    clients_dir: Optional[Path] = None
+
     def __init__(
         self,
         *,
@@ -3969,8 +4000,8 @@ class DocumentAnonymizer:
         }
         if self.require_ner and not (SPACY_AVAILABLE and any(_get_spacy_model(m) is not None for m in NER_MODELS)):
             raise RuntimeError(
-                "Person-name scanning requires spaCy and a configured NER model; "
-                "set require_ner=False only for an explicitly reviewed reduced-coverage workflow")
+                "Ohne Sprachmodell wird nichts anonymisiert. Nächster Schritt: das Modell installieren mit "
+                "\"python -m spacy download de_core_news_lg\".")
         allowed = [*self.global_whitelist.get("names", []),
                    *self.global_whitelist.get("organizations", []), *(whitelist or [])]
 
@@ -4429,7 +4460,7 @@ class DocumentAnonymizer:
         suffix = path.suffix.lower()
         if not path.is_file():
             raise FileNotFoundError(f"Eingabedatei fehlt: {path.name}")
-        _validate_regular_input(path)
+        path = _validate_regular_input(path)  # ab hier nur noch der aufgelöste Pfad
         if suffix in (".docx", ".xlsx") and zipfile.is_zipfile(path):
             _validate_archive(path)
         text = ""
@@ -4537,9 +4568,11 @@ class DocumentAnonymizer:
         Returns:
             Aggregierte gefundene Daten {"phones": [...], "emails": [...], "addresses": [...]}
         """
-        src = Path(folder)
+        src = _entry_path(folder, whole=True)
         supported = {".docx", ".doc", ".txt", ".md", ".pdf", ".xlsx", ".xls", ".eml", ".msg"}
-        filepaths = [f for f in src.rglob("*") if f.is_file() and f.suffix.lower() in supported]
+        filepaths = [f for f in src.rglob("*") if f.is_file() and f.suffix.lower() in supported
+                     # Eine Verknüpfung in der Akte, die nach außen zeigt, wird nicht gelesen.
+                     and _is_relative_to(Path(os.path.realpath(f)), src)]
         return self.scan_files_for_sensitive_data(filepaths, known_names=known_names, manual_terms=manual_terms, whitelist=whitelist)
 
     def scan_files_for_sensitive_data(self, filepaths: List[Path], *, known_names: Iterable[str] | None = None,
@@ -4621,7 +4654,7 @@ class DocumentAnonymizer:
                                        if name not in combined["ner_person_names"]]
         return combined
 
-    def anonymize_file(self, filepath: str, profile: AnonymProfile) -> Tuple[bool, int]:
+    def anonymize_file(self, filepath: str, profile: AnonymProfile, *, root=None) -> Tuple[bool, int]:
         """
         Anonymisiert eine einzelne Datei.
 
@@ -4637,11 +4670,30 @@ class DocumentAnonymizer:
             # Der Rückgabewert trägt keinen neuen Pfad: anonymize_file_with_output benennt um.
             self.rejection_reason = "Der Dateiname enthält noch einen Namen"
             return False, 0
-        success, count, _output = self.anonymize_file_with_output(filepath, profile, rename=False)
+        success, count, _output = self.anonymize_file_with_output(filepath, profile, rename=False, root=root)
         return success, count
 
     def anonymize_file_with_output(
-        self, filepath: str, profile: AnonymProfile, *, rename: bool = True
+        self, filepath: str, profile: AnonymProfile, *, rename: bool = True, root=None
+    ) -> Tuple[bool, int, Optional[Path]]:
+        """root: Ordner der Akte. Liegt die aufgelöste Datei nicht darunter, wird sie abgelehnt."""
+        filepath = str(_entry_path(filepath))
+        if _outside(filepath, root):
+            self.rejection_reason = _OUTSIDE_ROOT
+            return False, 0, None
+        try:
+            result = self._anonymize_checked(filepath, profile, rename=rename)
+        except FileExistsError:
+            raise
+        except OSError:  # die Meldung des Systems trägt Pfad und Namen
+            self.rejection_reason = _IO_FAILED
+            return False, 0, None
+        if not result[0]:
+            self.rejection_reason = self.rejection_reason or "Die Datei konnte nicht sicher anonymisiert werden"
+        return result
+
+    def _anonymize_checked(
+        self, filepath: str, profile: AnonymProfile, *, rename: bool
     ) -> Tuple[bool, int, Optional[Path]]:
         """
         Wie anonymize_file, liefert zusätzlich den verbindlichen Ausgabepfad.
@@ -4665,7 +4717,8 @@ class DocumentAnonymizer:
         try:
             source = _validate_regular_input(source)
         except (OSError, ValueError):
-            self.rejection_reason = "Die Datei fehlt oder ist keine gewöhnliche Datei"
+            self.rejection_reason = ("Die Datei ist eine Verknüpfung und wird nicht verfolgt" if _is_link_like(source)
+                                     else "Die Datei fehlt, ist zu groß oder ist keine gewöhnliche Datei")
             return False, 0, None
         reason = _unread_content_reason(source) or self._package_reason(source)
         if reason:
@@ -4711,10 +4764,16 @@ class DocumentAnonymizer:
             try:
                 shutil.copyfile(output, staged)
                 os.replace(staged, final)
+                ours = _file_identity(os.lstat(final))
             finally:
                 staged.unlink(missing_ok=True)
             if final != source:
-                source.unlink(missing_ok=True)
+                try:
+                    source.unlink(missing_ok=True)
+                except OSError:
+                    if _file_identity(os.lstat(final)) == ours:
+                        final.unlink(missing_ok=True)
+                    raise
         return True, count, final
 
     def _anonymize_work_copy(
@@ -4856,30 +4915,31 @@ class DocumentAnonymizer:
             output_folder: Zielordner (default: ANONYMIZER_HOME/klienten/<client_id>)
         """
         if not isinstance(password, str) or len(password) < 12:
-            raise ValueError("Password must contain at least 12 characters")
+            raise ValueError(_SHORT_PASSWORD)
         result = AnonymResult()
-        src = Path(folder)
+        src = _entry_path(folder, whole=True)
         if output_folder:
             dest = Path(output_folder)
         else:
             anon_home = Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer"))
-            dest = anon_home / "klienten" / _validate_client_id(profile.client_id)
+            dest = (Path(self.clients_dir) if self.clients_dir else anon_home / "klienten") / _validate_client_id(profile.client_id)
 
+        dest = _entry_path(dest)
         _reject_symlink(src)
         if not src.is_dir():
-            raise ValueError("Source folder must be an existing directory")
+            raise ValueError("Der Quellordner fehlt oder ist kein Ordner. Nächster Schritt: einen vorhandenen wählen.")
         source_root = src.resolve(strict=True)
-        destination = dest.expanduser().resolve(strict=False)
+        destination = dest.resolve(strict=False)
         if (_residual_originals(str(destination), _collect_replacements(profile))
                 or _replace_names_in_filename(str(destination), profile, anywhere=False)
                 != unicodedata.normalize("NFC", str(destination))):
-            raise ValueError("Destination path contains a mapped identity")
+            raise ValueError("Der Pfad des Ausgabeordners enthält einen Namen. Nächster Schritt: einen Ordner ohne Namen wählen.")
         if destination == source_root or _is_relative_to(destination, source_root):
-            raise ValueError("Destination must be outside the source tree")
+            raise ValueError("Quell- und Ausgabeordner dürfen nicht ineinander liegen. Nächster Schritt: einen getrennten Ordner wählen.")
         ensure_disjoint_roots(source_root, destination)
         _reject_symlink(dest, allow_missing_leaf=True)
         if dest.exists() and any(dest.iterdir()):
-            raise ValueError("Destination must be absent or empty")
+            raise ValueError("Der Ausgabeordner ist nicht leer. Nächster Schritt: einen leeren oder neuen Ordner wählen.")
 
         files: List[Path] = []
         for root, directories, names in os.walk(source_root, followlinks=False):
@@ -4968,13 +5028,13 @@ class DocumentAnonymizer:
                 except Exception:
                     result.skipped_files += 1
                     reason = self.unreadable_reason(filepath) or self.rejection_reason
-                    result.errors.append(f"file-{index}: {reason or 'anonymization failed'}")
+                    result.errors.append(f"file-{index}: {reason or 'nicht anonymisiert'}")
 
             profile.restore = kept
             if result.errors:
                 result.anonymized_files = 0
                 result.replacements_total = 0
-                result.errors.append("No output was published because validation failed")
+                result.errors.append("Nichts wurde ausgegeben, weil mindestens eine Datei nicht sicher anonymisiert werden konnte")
                 self._progress.status = "error"
                 return result
 
@@ -5595,10 +5655,11 @@ class DocumentDeanonymizer:
         profile: AnonymProfile,
         trusted_template_path: Optional[str] = None,
         *,
+        root=None,
         restore_key: Optional[str] = None,
     ) -> Tuple[bool, int]:
         """
-        De-anonymisiert eine einzelne Datei (umgekehrte Mappings).
+        De-anonymisiert eine einzelne Datei (umgekehrte Mappings). root wie beim Anonymisieren.
 
         Blattnamen, Textmarken und definierte Namen kommen aus profile.restore (Schlüssel: restore_key, sonst der
         Dateiname). self.unrestored zählt, was dort steht, aber nicht mehr zu finden ist.
@@ -5616,11 +5677,15 @@ class DocumentDeanonymizer:
             if category == "dates":  # Datumsvarianten mit gleicher Tarnform: Hauptform (erste) gewinnt
                 reverse_profile.mappings[category] = {v: k for k, v in reversed(list(mapping.items()))}
 
+        self.rejection_reason = ""
+        self.unrestored = 0
+        if _outside(filepath, root):
+            self.rejection_reason = _OUTSIDE_ROOT
+            return False, 0
         # Anonymizer mit umgekehrten Mappings nutzen
         anon = DocumentAnonymizer(require_ner=False, trusted_template_path=trusted_template_path)
         anon.keep_images = True
         entry = _restore_entry(profile, restore_key or Path(filepath).name)
-        self.unrestored = 0
 
         def restore(work, p):
             if Path(work).suffix.lower() in (".docx", ".xlsx"):
@@ -5639,9 +5704,18 @@ class DocumentDeanonymizer:
         try:
             source = _validate_regular_input(Path(filepath))
         except (OSError, ValueError):
+            self.rejection_reason = "Die Datei fehlt, ist eine Verknüpfung oder keine gewöhnliche Datei"
             return False, 0
-        success, count, _output = anon._on_copy(source, reverse_profile, restore)
-        if success and self.unrestored:
+        try:
+            success, count, _output = anon._on_copy(source, reverse_profile, restore)
+        except FileExistsError:
+            raise
+        except OSError:
+            self.rejection_reason = _IO_FAILED
+            return False, 0
+        if not success:
+            self.rejection_reason = "Die Datei konnte nicht zurückgesetzt werden"
+        elif self.unrestored:
             logger.warning("%d Blattnamen, Textmarken oder definierte Namen nicht wiederhergestellt; bitte prüfen.",
                            self.unrestored)
         return success, count
@@ -5672,8 +5746,8 @@ class DocumentDeanonymizer:
         profile = decrypt_key_file(schluessel_path, password)
 
         result = AnonymResult()
-        src = Path(folder)
-        dest = Path(output_folder)
+        src = _entry_path(folder, whole=True)
+        dest = _entry_path(output_folder)
         _reject_symlink(src)
         if not src.is_dir():
             raise ValueError("Source folder must be an existing directory")

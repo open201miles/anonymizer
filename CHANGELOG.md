@@ -5,6 +5,7 @@
 ### Behoben
 - Namen in Attributen von DOCX/XLSX (Alternativtext, QuickInfo, Titel von Inhaltssteuerelementen, Textmarken, Blattnamen, definierte Namen) blieben stehen. Jetzt werden sie ersetzt, Verweise auf Bezeichner gehen mit, und steht danach noch ein Name irgendwo im Paket, scheitert die Datei. Blattnamen behalten Leerzeichen und Satzzeichen, Textmarken dürfen 40 und definierte Namen 255 Zeichen haben; Schriftangaben bleiben unberührt.
 - Rücktausch: Blattnamen, Textmarken und definierte Namen kommen Zeichen für Zeichen zurück (`restore_key` bei `deanonymize_file`). Die Zuordnung steht je Datei neben den Dateinamen im verschlüsselten Schlüssel; was nicht mehr zu finden ist, steht in `AnonymResult.unrestored`. Der Schlüssel trägt eine Aufbaunummer, ein Schlüssel aus einer neueren Fassung wird mit Meldung abgelehnt; ältere Schlüssel bleiben lesbar.
+- Pfade unter einer Verknüpfung (auf macOS `/tmp`, `/var`, `~/OneDrive`) wurden abgelehnt, ohne Grund. Der gewählte Pfad wird jetzt einmal aufgelöst; eine Datei oder ein Ziel, das selbst eine Verknüpfung ist, bleibt abgelehnt. Fehlende Rechte oder ein voller Datenträger sind eine Ablehnung mit Grund statt einer Ausnahme mit Pfad und Namen.
 - Ordner-Rücktausch: Dateinamen kommen Zeichen für Zeichen zurück. Die Zuordnung liegt nur im verschlüsselten Schlüssel; umbenannte oder neue Dateien werden gemeldet. Mitten in einem Wort werden nur noch eingetragene Namen ersetzt, erkannte werden zum Prüfen gezählt.
 - Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss und ohne Punkte (Muller). Eingetragene Namen ab fünf Buchstaben werden auch mitten im Wort ersetzt, kürzere dort zum Prüfen gezählt. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
 - Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht. Funktionsadressen wie `info@` oder `poststelle@` bleiben, auch wenn ein Nachname darin steckt.
@@ -27,6 +28,7 @@
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 
 ### Neu
+- Für einbindende Anwendungen: optionaler Parameter `root` (Ordner der Akte) an `anonymize_file`, `anonymize_file_with_output` und `deanonymize_file`, `DocumentAnonymizer.clients_dir`, `core.ALLOW_SYNCED_KEY_READ`. Meldungen zu fehlendem Sprachmodell, kurzem Passwort und synchronisierten Ordnern sind deutsch und nennen den nächsten Schritt. iCloud Drive auf macOS zählt als synchronisierter Ordner.
 - `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
 - Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.
 - `tests/test_detection_cases.py`: Erkennungsfälle mit erfundenen Angaben, darunter bekannte Grenzen als `xfail`.
