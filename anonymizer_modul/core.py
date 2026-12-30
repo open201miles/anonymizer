@@ -2431,14 +2431,78 @@ def _extract_ooxml_package_text(path: Path) -> str:
     return "\u241e".join(values)
 
 
-def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tuple[bytes, int]:
+# Namen von Textmarken, Blättern und definierten Namen sind Bezeichner: Verweise darauf müssen mitgehen.
+_IDENTIFIER_ATTRS = (("bookmarkStart", "name"), ("definedName", "name"), ("sheet", "name"))
+_REFERENCE_ATTRS = _IDENTIFIER_ATTRS + (("hyperlink", "anchor"), ("hyperlink", "location"), ("fldSimple", "instr"))
+_REFERENCE_TEXT = frozenset({"instrText", "f", "definedName", "formula", "formula1", "formula2"})
+
+
+def _identifier_renames(path: Path, replacements: List[Tuple[str, str]]) -> Dict[str, str]:
+    """Bezeichner mit einem Namen darin -> gültiger Ersatz (nur Buchstaben, Ziffern, "_")."""
+    found: List[str] = []
+    with zipfile.ZipFile(path, "r") as archive:
+        for name in archive.namelist():
+            if name.startswith(("word/", "xl/workbook")) and name.endswith(".xml"):
+                try:
+                    root = ElementTree.fromstring(archive.read(name))
+                except ElementTree.ParseError:
+                    continue
+                for elem in root.iter():
+                    for tag, attr in _IDENTIFIER_ATTRS:
+                        if elem.tag.rsplit("}", 1)[-1] == tag:
+                            found += [v for k, v in elem.attrib.items() if k.rsplit("}", 1)[-1] == attr]
+    renames: Dict[str, str] = {}
+    taken = set(found)
+    for old in dict.fromkeys(found):
+        new, count = _replace_mapped_text(old, replacements)
+        if not count:
+            continue
+        base = re.sub(r"\W+", "_", new).rstrip("_") or "n"
+        if base[0].isdigit():
+            base = "n_" + base
+        safe, number = base[:31], 1  # Blattnamen: höchstens 31 Zeichen
+        while safe in taken:
+            number += 1
+            safe = f"{base[:28]}_{number}"
+        taken.add(safe)
+        renames[old] = safe
+    return renames
+
+
+def _rename_references(value: str, renames: Dict[str, str]) -> str:
+    pattern = "|".join(map(re.escape, sorted(renames, key=len, reverse=True)))
+    return re.sub(rf"(?<![\w.])(?:{pattern})(?![\w.])", lambda match: renames[match.group(0)], value)
+
+
+def _xml_values(data: bytes) -> Iterable[str]:
+    """Jeder Textknoten und Attributwert eines XML-Teils."""
+    for elem in ElementTree.fromstring(data).iter():
+        yield from (value for value in (elem.text, elem.tail, *elem.attrib.values()) if value)
+
+
+def _package_residuals(path: Path, replacements: List[Tuple[str, str]]) -> bool:
+    """Steht irgendwo im Paket, auch in einem Attribut, noch etwas, das ersetzt werden müsste?"""
+    with zipfile.ZipFile(path, "r") as archive:
+        for name in archive.namelist():
+            if name.casefold().endswith((".xml", ".rels", ".vml")):
+                try:
+                    if any(_replace_mapped_text(value, replacements)[1]
+                           for value in _xml_values(archive.read(name))):
+                        return True
+                except ElementTree.ParseError:
+                    return True
+    return False
+
+
+def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]], *, texts_too: bool = True,
+                         renames: Optional[Dict[str, str]] = None) -> Tuple[bytes, int]:
     """Ersetzt in Texten und Attributwerten; ohne Treffer bleibt der Teil Byte für Byte erhalten.
 
     minidom statt ElementTree: Es behält Präfixe und Namensraum-Deklarationen, auch die nur in
     mc:Ignorable oder xsi:type genannten. Ohne sie öffnet Word die Datei nicht.
     """
     try:
-        document = minidom.parseString(data)
+        document = minidom.parseString(data, forbid_dtd=True)
     except ExpatError:
         decoded = data.decode("utf-8", errors="strict")
         replaced, count = _replace_mapped_text(decoded, replacements)
@@ -2456,11 +2520,37 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tu
              if node.nodeType in (node.COMMENT_NODE, node.PROCESSING_INSTRUCTION_NODE)]
     for node in notes:
         node.parentNode.removeChild(node)
+    # Ein durch Kommentar oder CDATA geteilter Name wird wieder ein Textstück
+    split = [node for node in nodes if node.nodeType == node.CDATA_SECTION_NODE and any(
+        other is not None and other.nodeType in texts for other in (node.previousSibling, node.nextSibling))]
+    for node in split:
+        node.parentNode.replaceChild(document.createTextNode(node.data), node)
+    document.normalize()
+    nodes, pending = [], [document]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        pending.extend(reversed(node.childNodes))
 
     count = 0
+    if renames:
+        for elem in elements:
+            tag = elem.tagName.rsplit(":", 1)[-1]
+            for key, value in list(elem.attributes.items()):
+                if (tag, key.rsplit(":", 1)[-1]) in _REFERENCE_ATTRS:
+                    changed = _rename_references(value, renames)
+                    if changed != value:
+                        elem.setAttribute(key, changed)
+                        count += 1
+            if tag in _REFERENCE_TEXT:
+                for node in elem.childNodes:
+                    if node.nodeType in texts:
+                        changed = _rename_references(node.data, renames)
+                        count += changed != node.data
+                        node.data = changed
     # Word commonly divides one visible name over several runs. Collapse only
     # paragraph text nodes when a mapped value crosses those run boundaries.
-    for paragraph in [elem for elem in elements if elem.tagName.rsplit(":", 1)[-1] == "p"]:
+    for paragraph in [elem for elem in elements if texts_too and elem.tagName.rsplit(":", 1)[-1] == "p"]:
         runs, pending = [], [paragraph]
         while pending:
             node = pending.pop()
@@ -2478,7 +2568,7 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tu
             count += occurrences
 
     for node in nodes:
-        if node.nodeType in texts:
+        if texts_too and node.nodeType in texts:
             node.data, occurrences = _replace_mapped_text(node.data, replacements)
             count += occurrences
     for elem in elements:
@@ -2491,11 +2581,23 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tu
                 count += occurrences
     if not count and not notes:
         return data, 0
-    return document.toxml(encoding="utf-8", standalone=document.standalone), count
+    # toxml schreibt Umbruch und Tab in Attributen roh; beim nächsten Lesen würden daraus Leerzeichen
+    marks = (("\n", "\ue000", b"&#10;"), ("\r", "\ue001", b"&#13;"), ("\t", "\ue002", b"&#9;"))
+    for elem in elements:
+        for key, value in list(elem.attributes.items()):
+            if any(char in value for char, _mark, _ref in marks):
+                for char, mark, _ref in marks:
+                    value = value.replace(char, mark)
+                elem.setAttribute(key, value)
+    out = document.toxml(encoding="utf-8", standalone=document.standalone)
+    for _char, mark, ref in marks:
+        out = out.replace(mark.encode("utf-8"), ref)
+    return out, count
 
 
 def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> int:
     _validate_archive(path)
+    renames = _identifier_renames(path, replacements)
     count = 0
     fd, temp_name = tempfile.mkstemp(prefix="anonymizer_ooxml_", suffix=path.suffix)
     os.close(fd)
@@ -2511,9 +2613,11 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
                     continue  # Bild der ersten Seite, niemand kann es pruefen
                 if info.filename == "_rels/.rels":
                     data = re.sub(rb'<Relationship [^>]*Target="/?docProps/thumbnail[^>]*/>', b"", data)
-                if lower_name.endswith((".xml", ".rels", ".vml")) and (
-                        lower_name.endswith(".rels") or not info.filename.startswith(_BODY_PARTS)):
-                    data, occurrences = _rewrite_xml_payload(data, replacements)
+                if lower_name.endswith((".xml", ".rels", ".vml")):
+                    # Den Fließtext ersetzen python-docx/openpyxl, seine Attribute und Verweise nicht.
+                    data, occurrences = _rewrite_xml_payload(
+                        data, replacements, renames=renames,
+                        texts_too=lower_name.endswith(".rels") or not info.filename.startswith(_BODY_PARTS))
                     count += occurrences
                 target.writestr(info, data)
         shutil.copy2(temp_path, path)
@@ -4383,7 +4487,9 @@ class DocumentAnonymizer:
             )
         except Exception:
             post_text = None
-        if post_text is None or self._has_unmasked_sensitive_findings(post_text, profile):
+        if post_text is None or self._has_unmasked_sensitive_findings(post_text, profile) or (
+                output_path.suffix.lower() in (".docx", ".xlsx")
+                and _package_residuals(output_path, self._sorted_replacements(profile))):
             output_path.unlink(missing_ok=True)
             if output_path != path:
                 path.unlink(missing_ok=True)
