@@ -3252,7 +3252,7 @@ _TITLE_BEFORE = r"(?:Frau|Herrn?|Fr\.|Hr\.|Familie|Fam\.|Dr\.|Prof\.)[ \t]+"
 
 # Nur für die Rangfolge der Prüfliste: Berichtswörter und Füllwörter. Keine Wörter, die auch Nachnamen sind.
 _RANK_WORDS = frozenset("""
-abschluss anwesend ausblick ausdauer befund eltern empfehlung konzentration lehrkraft motorik mutter pause
+abschluss anwesend ausblick ausdauer befund eltern empfehlung geboren konzentration lehrkraft motorik mutter pause
 rückruf schulvorbereitung selbstständigkeit sprache stifthaltung teilhabe termin unterschrift vater verhalten
 verlauf verordnung wahrnehmung wortschatz ziel ziele name
 """.split())
@@ -3354,19 +3354,20 @@ def _read_words_file() -> dict:
         except UnicodeDecodeError:
             content = raw.decode("cp1252")
         data = json.loads(content)
-        if isinstance(data, dict):
+        words = data.get("words", []) if isinstance(data, dict) else None
+        if isinstance(words, list) and all(isinstance(word, str) for word in words):
             return data
     except ValueError:
         pass
-    raise ValueError(f"{path.name} ist nicht lesbar (kein JSON-Objekt). Nächster Schritt: die Datei reparieren "
+    raise ValueError(f"{path.name} ist nicht lesbar (kein JSON-Objekt oder „words“ ist keine Liste von Wörtern). Nächster Schritt: die Datei reparieren "
                      "oder wegräumen.")
 
 
 def _shared_words() -> List[str]:
     """Für alle Akten gemerkte "ist kein Name". Sie sortieren nur die Prüfliste."""
     try:
-        return [word for word in _read_words_file().get("words", []) if isinstance(word, str)]
-    except (OSError, ValueError, TypeError) as error:
+        return _read_words_file().get("words", [])
+    except (OSError, ValueError) as error:
         logger.warning("Gemerkte Wörter nicht gelesen: %s", error)
         return []
 
@@ -3399,11 +3400,18 @@ def mark_not_a_name(words: Iterable[str], profile: "AnonymProfile | None" = None
         profile.not_names = sorted(set(profile.not_names) | set(accepted))
         profile.key_unsaved = True
     else:
-        data = _read_words_file()
-        data["words"] = sorted(set(data.get("words", [])) | set(accepted))
         path = _words_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        with _file_lock(path):  # sonst gehen bei gleichzeitigen Läufen Einträge verloren
+            data = _read_words_file()
+            data["words"] = sorted(set(data.get("words", [])) | set(accepted))
+            fd, temp = tempfile.mkstemp(prefix=".words-", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle, ensure_ascii=False, indent=2)
+                os.replace(temp, path)
+            finally:
+                Path(temp).unlink(missing_ok=True)
     return accepted
 
 
@@ -3587,7 +3595,7 @@ def _file_lock(path: Path, wait: float = 10.0):
                 break
             except OSError:
                 if time.monotonic() > deadline:
-                    raise TimeoutError("Ein anderer Lauf speichert gerade diesen Schlüssel. "
+                    raise TimeoutError("Ein anderer Lauf speichert gerade diese Datei. "
                                        "Nächster Schritt: warten, bis er fertig ist, und neu starten.") from None
                 time.sleep(0.1)
         yield
@@ -5485,10 +5493,20 @@ class DocumentAnonymizer:
                 written = "\n".join(segment for _location, segment in segments).casefold()
                 gone = {part for part in registered_parts
                         if not re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", written)}
+                pieces = []
                 for entry in entries:
-                    if entry.reason == _REVIEW_DETECTED:
-                        entry.word = " ".join(t for t in entry.word.split() if t.casefold().strip(".,:") not in gone)
-                entries = list({(e.word.casefold(), e.reason): e for e in entries if e.word}.values())
+                    if entry.reason != _REVIEW_DETECTED:
+                        pieces.append(entry)
+                        continue
+                    runs = [[]]  # was zusammen stehen bleibt, bleibt zusammen; nie zwei Wörter neu aneinander
+                    for token in entry.word.split():
+                        if token.casefold().strip(".,:") in gone:
+                            runs.append([])
+                        else:
+                            runs[-1].append(token)
+                    pieces += [ReviewEntry(" ".join(run), entry.context, entry.location, entry.reason, entry.count)
+                               for run in runs if run]
+                entries = list({(e.word.casefold(), e.reason): e for e in pieces}.values())
             except Exception:  # die Liste darf eine gelungene Ausgabe nicht verhindern
                 logger.warning("Nachbarwörter konnten nicht geprüft werden")
             listed = {token for entry in entries for token in entry.word.casefold().split()}
