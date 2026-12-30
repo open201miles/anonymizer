@@ -186,3 +186,79 @@ def test_a_newer_key_is_refused(tmp_path: Path, monkeypatch):
     monkeypatch.undo()
     with pytest.raises(ValueError, match="neueren Fassung"):
         core.decrypt_key_file(str(tmp_path / "neu.enc"), "laenger-als-zwoelf")
+
+
+def workbook(path: Path, title: str, defined: str):
+    openpyxl = pytest.importorskip("openpyxl")
+    from openpyxl.workbook.defined_name import DefinedName
+
+    book = openpyxl.Workbook()
+    book.active.title = title
+    book.create_sheet("Summe")["A1"] = f"='{title}'!A1&{defined}"
+    book.defined_names[defined] = DefinedName(defined, attr_text=f"'{title}'!$A$1")
+    book.save(path)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_renamed_and_resaved_file_comes_back_exactly(tmp_path: Path, monkeypatch, folder):
+    openpyxl = pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    monkeypatch.setenv("ANONYMIZER_KEYS_DIR", str(tmp_path / "keys"))
+    (tmp_path / "q").mkdir()
+    workbook(tmp_path / "q" / "liste.xlsx", "Akte Zwetschgenbaum", "Zahl_Zwetschgenbaum")
+    workbook(tmp_path / "q" / "plan.xlsx", "Quirin Zwetschgenbaum", "Plan_Zwetschgenbaum")
+    before = identifiers_of(tmp_path / "q" / "liste.xlsx")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    out, key = tmp_path / "out", tmp_path / "k.enc"
+    if folder:
+        result = anonymizer.anonymize_folder(str(tmp_path / "q"), profile, "CHANGE-ME-IN-PRODUCTION",
+                                             output_folder=str(out))
+        assert not result.errors and not profile.key_unsaved, result.errors
+        key = core.get_key_path(profile.client_id)
+    else:
+        out.mkdir()
+        (out / "liste.xlsx").write_bytes((tmp_path / "q" / "liste.xlsx").read_bytes())
+        assert anonymizer.anonymize_file(str(out / "liste.xlsx"), profile)[0] and profile.key_unsaved
+        core.encrypt_key_file(profile, str(key), "CHANGE-ME-IN-PRODUCTION")
+        assert not profile.key_unsaved
+    renamed = out / "von der KI zurueck.xlsx"
+    openpyxl.load_workbook(out / "liste.xlsx").save(renamed)
+    (out / "liste.xlsx").unlink()
+    back = core.DocumentDeanonymizer()
+    if folder:
+        result = back.deanonymize_folder(str(out), str(key), "CHANGE-ME-IN-PRODUCTION", str(tmp_path / "zurueck"))
+        assert not result.errors and not result.unrestored and result.review_names, (result.errors, result.unrestored)
+        restored = tmp_path / "zurueck" / renamed.name
+    else:
+        assert back.deanonymize_file(str(renamed), core.decrypt_key_file(str(key), "CHANGE-ME-IN-PRODUCTION"))[0]
+        assert back.unrestored == 0
+        restored = renamed
+    assert identifiers_of(restored) == before
+
+
+@pytest.mark.parametrize("name", ["liste.xlsx", "anders.xlsx"])
+def test_a_key_saved_too_early_is_reported(tmp_path: Path, name):
+    pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    path = tmp_path / "liste.xlsx"
+    workbook(path, "Akte Zwetschgenbaum", "Zahl_Zwetschgenbaum")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    core.encrypt_key_file(profile, str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION")
+    assert anonymizer.anonymize_file(str(path), profile)[0]
+    path = path.rename(tmp_path / name)
+    back = core.DocumentDeanonymizer()
+    assert back.deanonymize_file(str(path), core.decrypt_key_file(str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION"))[0]
+    titles = identifiers_of(path)
+    assert back.unrestored >= 1 or titles[0][0] == "Akte Zwetschgenbaum", (back.unrestored, titles)
+
+
+def test_contradicting_entries_are_reported_not_guessed():
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(NAME, "01.02.2016")
+    profile.restore = {"a.xlsx": {"sheets": {"Blatt Neu": "Eins"}}, "b.xlsx": {"sheets": {"Blatt Neu": "Zwei"}}}
+    found, lost = core._restore_entry(profile, "c.xlsx", {("sheets", "Blatt Neu")})
+    assert not found and lost == {("sheets", "Blatt Neu")}
+    found, lost = core._restore_entry(profile, "b.xlsx", {("sheets", "Blatt Neu")})
+    assert found == {("sheets", "Blatt Neu"): "Zwei"} and not lost
+
