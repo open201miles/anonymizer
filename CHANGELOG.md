@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Behoben
+- DOCX: Ein eingetragener Name, der Teil eines Worts ist („Bergwerk“ beim Namen Berg), führt nicht mehr zur Ablehnung der Datei, wenn Word das Wort auf mehrere Läufe verteilt. Die Rest-Prüfung liest den Text jetzt je Absatz am Stück, Attribute weiter einzeln.
 - Ein Treffer über Zeilenende oder Zellengrenze wird je Teil ersetzt, der Aufbau bleibt erhalten. Bleibt von einem zusammengeschriebenen Wort (JanKranewitter) ein Teil stehen, steht das ganze Wort auf der Prüfliste.
 - `root=` vergleicht Ordner statt Zeichenketten (Umlaute in NFC/NFD, Groß-/Kleinschreibung, Verknüpfungen). `encrypt_key_file()` ersetzt eine vorhandene Schlüsseldatei nur noch für denselben Fall mit demselben Passwort und ohne Verlust, sonst `FileExistsError`. Der eigene Ersatzort mit Satzpunkt gilt nicht mehr als neuer Name (ließ etwa jeden zwanzigsten Lauf der Nachprüfung anschlagen). Der Ordnerlauf liest keine nachträglich eingetauschte Verknüpfung.
 - Ordnerlauf und Rücktausch übergehen die Sperrdateien von Office (`~$…`). Eine nicht verarbeitbare Datei wird mit Namen genannt. Werden zwei Schreibweisen eines Namens zum selben Dateinamen, wird durchgezählt statt abgebrochen. Eine Excel-Datei, die nur ein Bild enthält, wird abgelehnt.
