@@ -32,9 +32,9 @@ If you discover a security or privacy boundary issue, please report it privately
 ### Hard Security & Privacy Boundaries
 
 - **Zero Network Egress (`INV-LOCAL-01`):** All scanning, pseudonymization, and restoration operations run 100% locally offline without telemetry or external API calls.
-- **All-or-Nothing Fail-Closed Publication (`INV-LOCAL-02`, `INV-LOCAL-10`):** Unsupported formats, parser errors, symlinks/reparse points, unverified embedded media, or residual identity traces immediately abort staging before any target directory is published.
+- **All-or-Nothing Fail-Closed Publication (`INV-LOCAL-02`, `INV-LOCAL-10`):** Unsupported formats, parser errors, symlinks/reparse points, embedded files or unsupported media, or residual identity traces immediately abort staging before any target directory is published.
 - **Authenticated Key Encryption & Cloud-Sync Rejection (`INV-LOCAL-03`):** Keyfiles (`.schluessel.enc`) use Fernet authenticated encryption with PBKDF2-HMAC-SHA256 (`480,000` iterations, `>= 12`-character passphrase, atomic `0o600` file creation) and actively reject known cloud-synchronized paths (such as OneDrive, Dropbox, iCloud, Google Drive). Operators using custom sync folders must additionally choose a guaranteed local directory.
-- **Hardened Parsers & Media Gate (`INV-LOCAL-07`):** OOXML archives (`.docx`, `.xlsx`) are parsed via `defusedxml` against XML entity expansion attacks; embedded media blocks publication unless matched byte-for-byte via SHA-256 against an explicit `--trusted-template`.
+- **Hardened Parsers & Media Gate (`INV-LOCAL-07`):** OOXML archives (`.docx`, `.xlsx`) are parsed via `defusedxml` against XML entity expansion attacks; pictures are emptied unless matched byte-for-byte via SHA-256 against an explicit `--trusted-template`, and embedded files, macros and other media block publication.
 - **Fail-Closed NER:** Missing spaCy or language models abort standard scans rather than silently downgrading (`require_ner=False` requires explicit opt-in).
 - **Zero-PII Diagnostics:** Logs, tests, and CLI error messages never emit real identities or sensitive source filenames.
 
