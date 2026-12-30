@@ -32,7 +32,10 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
+from xml.etree.ElementTree import canonicalize as _canonicalize  # nur Vergleich eigener, schon geprüfter Teile
+from xml.parsers.expat import ExpatError
 from defusedxml import ElementTree
+from defusedxml import minidom
 
 # AES-Verschluesselung
 try:
@@ -2302,8 +2305,8 @@ _BLANK_PNG = base64.b64decode(
 _BLANK_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
 # Bildbeschreibung (Alternativtext, Dateiname) an Zeichnungs- und VML-Elementen
 _PICTURE_TAG = re.compile(
-    rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
-_PICTURE_ATTR = re.compile(rb"""(\s(?:descr|title|alt|o:title|name)=)("[^"]*"|'[^']*')""")
+    rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata|hlinkClick|hlinkHover)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
+_PICTURE_ATTR = re.compile(rb"""(\s(?:descr|title|alt|o:title|name|tooltip)=)("[^"]*"|'[^']*')""")
 
 
 def _blocked_package_reason(path: Path, trusted_media_hashes: Optional[FrozenSet[str]] = None) -> str:
@@ -2456,41 +2459,66 @@ def _extract_ooxml_package_text(path: Path) -> str:
 
 
 def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]]) -> Tuple[bytes, int]:
+    """Ersetzt in Texten und Attributwerten; ohne Treffer bleibt der Teil Byte für Byte erhalten.
+
+    minidom statt ElementTree: Es behält Präfixe und Namensraum-Deklarationen, auch die nur in
+    mc:Ignorable oder xsi:type genannten. Ohne sie öffnet Word die Datei nicht.
+    """
     try:
-        root = ElementTree.fromstring(data)
-    except ElementTree.ParseError:
+        document = minidom.parseString(data)
+    except ExpatError:
         decoded = data.decode("utf-8", errors="strict")
         replaced, count = _replace_mapped_text(decoded, replacements)
-        return replaced.encode("utf-8"), count
+        return (replaced.encode("utf-8") if count else data), count
+
+    nodes, pending = [], [document]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        pending.extend(reversed(node.childNodes))
+    elements = [node for node in nodes if node.nodeType == node.ELEMENT_NODE]
+    texts = (document.TEXT_NODE, document.CDATA_SECTION_NODE)
+    # Kommentare liest niemand: sie werden entfernt, auch wenn sonst nichts zu ersetzen ist
+    notes = [node for node in nodes
+             if node.nodeType in (node.COMMENT_NODE, node.PROCESSING_INSTRUCTION_NODE)]
+    for node in notes:
+        node.parentNode.removeChild(node)
 
     count = 0
     # Word commonly divides one visible name over several runs. Collapse only
     # paragraph text nodes when a mapped value crosses those run boundaries.
-    for paragraph in [elem for elem in root.iter() if elem.tag.rsplit("}", 1)[-1] == "p"]:
-        text_nodes = [elem for elem in paragraph.iter() if elem.tag.rsplit("}", 1)[-1] == "t"]
-        if not text_nodes:
+    for paragraph in [elem for elem in elements if elem.tagName.rsplit(":", 1)[-1] == "p"]:
+        runs, pending = [], [paragraph]
+        while pending:
+            node = pending.pop()
+            pending.extend(reversed([c for c in node.childNodes if c.nodeType == c.ELEMENT_NODE]))
+            if node.tagName.rsplit(":", 1)[-1] == "t":
+                runs.append([c for c in node.childNodes if c.nodeType in texts])
+        parts = [c for run in runs for c in run]
+        if not parts:
             continue
-        joined = "".join(elem.text or "" for elem in text_nodes)
-        replaced, occurrences = _replace_mapped_text(joined, replacements)
+        replaced, occurrences = _replace_mapped_text("".join(c.data for c in parts), replacements)
         if occurrences:
-            text_nodes[0].text = replaced
-            for node in text_nodes[1:]:
-                node.text = ""
+            parts[0].data = replaced
+            for part in parts[1:]:
+                part.data = ""
             count += occurrences
 
-    for elem in root.iter():
-        if elem.text:
-            elem.text, occurrences = _replace_mapped_text(elem.text, replacements)
+    for node in nodes:
+        if node.nodeType in texts:
+            node.data, occurrences = _replace_mapped_text(node.data, replacements)
             count += occurrences
-        if elem.tail:
-            elem.tail, occurrences = _replace_mapped_text(elem.tail, replacements)
-            count += occurrences
-        for key, value in list(elem.attrib.items()):
+    for elem in elements:
+        for key, value in list(elem.attributes.items()):
+            if key == "xmlns" or key.startswith("xmlns:"):
+                continue
             replaced, occurrences = _replace_mapped_text(value, replacements)
             if occurrences:
-                elem.attrib[key] = replaced
+                elem.setAttribute(key, replaced)
                 count += occurrences
-    return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True), count
+    if not count and not notes:
+        return data, 0
+    return document.toxml(encoding="utf-8", standalone=document.standalone), count
 
 
 def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> int:
@@ -2519,6 +2547,30 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
     finally:
         temp_path.unlink(missing_ok=True)
     return count
+
+
+def _restore_unchanged_parts(original: bytes, path: Path) -> None:
+    """python-docx schreibt jeden XML-Teil neu. Wo sich am Inhalt nichts geändert hat, kommen die alten Bytes zurück."""
+    def same(before: bytes, after: bytes) -> bool:
+        try:  # mit Kommentaren: ein entfernter Kommentar ist eine Änderung
+            return (_canonicalize(before, with_comments=True)
+                    == _canonicalize(after, with_comments=True))
+        except (ElementTree.ParseError, ValueError):
+            return False
+
+    with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(path) as current:
+        old = set(source.namelist())
+        parts = []
+        for info in current.infolist():
+            data = current.read(info)
+            if info.filename in old and info.filename.casefold().endswith((".xml", ".rels", ".vml")):
+                before = source.read(info.filename)
+                if before != data and same(before, data):
+                    data = before
+            parts.append((info, data))
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as target:
+        for info, data in parts:
+            target.writestr(info, data)
 
 
 def _anonymize_relative_path(relative_path: Path, profile: AnonymProfile) -> Path:
@@ -4383,6 +4435,7 @@ class DocumentAnonymizer:
 
     def _apply_profile_in_place(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:
         extra = 0
+        original = path.read_bytes() if path.suffix.lower() == ".docx" else None
         if path.suffix.lower() in (".docx", ".xlsx"):
             # Kommentare, Eigenschaften, Diagramme: vorher zählen, der Lauf über den Fließtext zählt sie nicht.
             if not self.keep_images and not self._package_reason(path):
@@ -4395,6 +4448,8 @@ class DocumentAnonymizer:
             # Vor dem Fließtext, weil dessen Schlusskontrolle das ganze Paket liest.
             _sanitize_ooxml_package(path, self._sorted_replacements(profile))
         success, count = self._apply_to_body(path, profile)
+        if success and original is not None:
+            _restore_unchanged_parts(original, path)
         return success, count + extra
 
     def _apply_to_body(self, path: Path, profile: AnonymProfile) -> tuple[bool, int]:

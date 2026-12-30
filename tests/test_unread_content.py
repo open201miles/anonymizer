@@ -608,6 +608,9 @@ def _docx_with_logo(tmp_path: Path, extra: str = "") -> Path:
         if shape.tag.endswith("}docPr"):
             shape.set("descr", "Logo Praxis Hollerbusch")
             shape.set("title", "Hollerbusch > Kopf")
+            for tag in ("a:hlinkClick", "a:hlinkHover"):  # QuickInfo eines Links auf dem Bild
+                link = shape.makeelement(docx.oxml.ns.qn(tag), {"tooltip": "Praxis Hollerbusch"})
+                shape.append(link)
     path = tmp_path / "bericht.docx"
     document.save(path)
     if extra:
