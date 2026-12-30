@@ -223,6 +223,7 @@ sequenceDiagram
 - **Review list:** Names that were recognised but rejected are returned in `ner_review_only`. They are not replaced; check them by hand. A review entry is not a residue finding. `anonymize_file` and `anonymize_folder` report only the count; call `scan_*` beforehand to see the names. The list also names lines, cells and columns of one to three capitalised words next to a name. It does not catch every name: a person who stands alone in a list, without a neighbouring name or known first name, stays unnoticed, and so does an ordinary word used as surname behind a first name the tool does not know.
 - Pictures in DOCX/XLSX (PNG, JPEG, GIF, BMP, SVG, EMF, WMF, TIFF, e.g. a logo or letterhead) are replaced by an empty area and their descriptions cleared, because nobody reads a name on a picture; the count is reported. A trusted reference template (`trusted_template_path`) keeps pictures whose SHA-256 matches the template byte for byte. Embedded files, ActiveX, macros and other media formats (HD Photo, video, audio) refuse the file, and `rejection_reason` says why.
 - PDFs are written as text; the original layout cannot be restored from it.
+- Restoring takes file names, sheet names, bookmarks and defined names from the mapping in the encrypted key; what can no longer be found is reported. After anonymizing single files the host must save the key again. Do not use a key written by this version with an older one: it ignores the mapping without saying so.
 
 ---
 

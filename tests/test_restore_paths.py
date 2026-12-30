@@ -47,7 +47,7 @@ def test_restore_gives_back_exactly_the_old_names(tmp_path, monkeypatch):
         assert not REAL.search(path.name)
         if path.is_file():
             assert not REAL.search(path.read_text(encoding="utf-8"))
-    assert b"aktemueller" not in key.read_bytes() and b"restore_paths" not in key.read_bytes()
+    assert b"aktemueller" not in key.read_bytes() and b"restore" not in key.read_bytes()
     result, names = restore(tmp_path, out, key)
     assert names == FILES and not result.review_names
 
@@ -63,7 +63,7 @@ def test_new_or_renamed_files_are_restored_as_before_and_reported(tmp_path, monk
 def test_a_stored_path_never_leaves_the_target(tmp_path, monkeypatch, bad):
     out, key = run(tmp_path, monkeypatch, {"notiz.txt"})
     profile = core.decrypt_key_file(str(key), PASSWORD)
-    profile.restore_paths = {"notiz.txt": bad}
+    profile.restore = {"notiz.txt": {"path": bad}}
     core.encrypt_key_file(profile, str(key), PASSWORD)
     result, names = restore(tmp_path, out, key)
     assert names == {"notiz.txt"} and result.review_names
@@ -73,7 +73,7 @@ def test_a_stored_path_never_leaves_the_target(tmp_path, monkeypatch, bad):
 def test_old_keys_without_paths_behave_as_before(tmp_path, monkeypatch):
     out, key = run(tmp_path, monkeypatch, {"notiz.txt"})
     profile = core.decrypt_key_file(str(key), PASSWORD)
-    profile.restore_paths = {}
+    profile.restore = {}
     core.encrypt_key_file(profile, str(key), PASSWORD)
     result, names = restore(tmp_path, out, key)
     assert names == {"notiz.txt"} and not result.review_names

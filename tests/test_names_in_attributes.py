@@ -72,8 +72,9 @@ def test_xlsx_links_sheet_names_and_defined_names(tmp_path: Path):
     result = openpyxl.load_workbook(path)
     title = result.sheetnames[0]
     defined = next(iter(result.defined_names))
-    assert result["Summe"]["A1"].value == f"={title}!A1&{defined}"
-    assert result.defined_names[defined].attr_text == f"{title}!$A$1"
+    quoted = core._sheet_reference(title)
+    assert result["Summe"]["A1"].value == f"={quoted}!A1&{defined}"
+    assert result.defined_names[defined].attr_text == f"{quoted}!$A$1"
 
 
 def test_a_name_left_in_an_attribute_refuses_the_file(tmp_path: Path, monkeypatch):
@@ -97,3 +98,91 @@ def test_dtd_is_refused_and_split_names_are_joined():
     assert count == 1 and b"Zwetsch" not in out
     out, count = core._rewrite_xml_payload(b"<a>Quirin <![CDATA[Zwetschgenbaum]]></a>", replacements)
     assert count == 1 and b"Zwetsch" not in out
+
+
+SHEETS = ["Quirin Zwetschgenbaum", "Akte Zwetschgenbaum", "Zwetschgenbaum, Quirin (2016)",
+          "Zwetschgenbaum Quirin Jahre", "Summe"]
+LONG = "Bereich_Zwetschgenbaum_" + "x" * 60
+
+
+def identifiers_of(path):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.load_workbook(path)
+    return (book.sheetnames, {name: book.defined_names[name].attr_text for name in book.defined_names},
+            [cell.value for cell in book["Summe"]["A"]])
+
+
+@pytest.mark.parametrize("resaved", [False, True])
+def test_sheet_and_defined_names_come_back_exactly(tmp_path: Path, monkeypatch, resaved):
+    openpyxl = pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    from openpyxl.workbook.defined_name import DefinedName
+
+    monkeypatch.setenv("ANONYMIZER_KEYS_DIR", str(tmp_path / "keys"))
+    source = tmp_path / "quelle"
+    source.mkdir()
+    for folder in ("a", "b"):  # zwei Dateien, deren Bezeichner denselben Ersatz bekommen
+        (source / folder).mkdir()
+        book = openpyxl.Workbook()
+        book.active.title = SHEETS[0]
+        for title in SHEETS[1:]:
+            book.create_sheet(title)
+        book["Summe"]["A1"] = "='Quirin Zwetschgenbaum'!A1&'Zwetschgenbaum, Quirin (2016)'!B2"
+        book["Summe"]["A2"] = f"={LONG}"
+        book["Akte Zwetschgenbaum"]["A1"].font = openpyxl.styles.Font(name="Arial")
+        name = LONG if folder == "a" else LONG.replace("Zwetschgenbaum", "Quirin_Zwetschgenbaum")
+        book["Summe"]["A2"] = f"={name}"
+        book.defined_names[name] = DefinedName(name, attr_text="'Akte Zwetschgenbaum'!$A$1")
+        book.save(source / folder / "liste.xlsx")
+    before = {folder: identifiers_of(source / folder / "liste.xlsx") for folder in ("a", "b")}
+
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    out = tmp_path / "out"
+    result = anonymizer.anonymize_folder(str(source), profile, "laenger-als-zwoelf", output_folder=str(out))
+    assert not result.errors, result.errors
+    for folder in ("a", "b"):
+        sheets, defined, cells = identifiers_of(out / folder / "liste.xlsx")
+        assert "Zwetschgenbaum" not in str((sheets, defined, cells)) and "Quirin" not in str((sheets, defined, cells))
+        assert all(len(title) <= 31 for title in sheets) and len(next(iter(defined))) > 31 and " " in sheets[0]
+        if resaved:
+            openpyxl.load_workbook(out / folder / "liste.xlsx").save(out / folder / "liste.xlsx")
+
+    back = core.DocumentDeanonymizer().deanonymize_folder(
+        str(out), str(core.get_key_path(profile.client_id)), "laenger-als-zwoelf", str(tmp_path / "zurueck"))
+    assert not back.errors and not back.unrestored, (back.errors, back.unrestored)
+    for folder in ("a", "b"):
+        assert identifiers_of(tmp_path / "zurueck" / folder / "liste.xlsx") == before[folder]
+
+
+def test_bookmarks_keep_forty_characters_and_fonts_their_name(tmp_path: Path):
+    docx = pytest.importorskip("docx")
+    qn = docx.oxml.ns.qn
+    document = docx.Document()
+    run = document.add_paragraph("Bericht.").add_run("Text")
+    run.font.name = "Roman"
+    paragraph = document.paragraphs[0]._p
+    mark = "Zwetschgenbaum_Bericht_zum_ersten_Jahr"
+    for tag, attributes in (("w:bookmarkStart", {"w:id": "1", "w:name": mark}), ("w:bookmarkEnd", {"w:id": "1"})):
+        paragraph.append(paragraph.makeelement(qn(tag), {qn(k): v for k, v in attributes.items()}))
+    path = tmp_path / "bericht.docx"
+    document.save(path)
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile("Quirin Roman", "01.02.2016")
+    profile.mappings["names"]["Zwetschgenbaum"] = "Birkenfeld"
+    assert anonymizer.anonymize_file(str(path), profile)[0], anonymizer.rejection_reason
+    assert docx.Document(str(path)).paragraphs[0].runs[1].font.name == "Roman"
+    changed = [v for _k, v in core._identifiers(path)]
+    assert changed == ["Birkenfeld_Bericht_zum_ersten_Jahr"]
+    assert core.DocumentDeanonymizer().deanonymize_file(str(path), profile)[0]
+    assert [v for _k, v in core._identifiers(path)] == [mark]
+
+
+def test_a_newer_key_is_refused(tmp_path: Path, monkeypatch):
+    pytest.importorskip("cryptography")
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(NAME, "01.02.2016")
+    monkeypatch.setattr(core, "_KEY_LAYOUT", 3)
+    core.encrypt_key_file(profile, str(tmp_path / "neu.enc"), "laenger-als-zwoelf")
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="neueren Fassung"):
+        core.decrypt_key_file(str(tmp_path / "neu.enc"), "laenger-als-zwoelf")
