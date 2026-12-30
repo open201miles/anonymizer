@@ -452,6 +452,21 @@ def greedy_model(monkeypatch):
     monkeypatch.setattr(core, "_spacy_model_cache", {})
 
 
+def one_line_model(monkeypatch, pattern):
+    """Namensmodell, das nur trifft, was wirklich so im gelesenen Text steht."""
+    span = re.compile(pattern)
+
+    def model(text):
+        return SimpleNamespace(ents=[SimpleNamespace(label_="PER", text=m.group(0), start_char=m.start(),
+                                                     end_char=m.end()) for m in span.finditer(text)])
+
+    model.max_length = 10**6
+    monkeypatch.setattr(core, "SPACY_AVAILABLE", True)
+    monkeypatch.setattr(core, "NER_MODELS", ("fake",))
+    monkeypatch.setattr(core, "_get_spacy_model", lambda name: model)
+    monkeypatch.setattr(core, "_spacy_model_cache", {})
+
+
 def _mail_with(tmp_path: Path, markup: str):
     """Markup danach und die gelernten Namen; eine zweite Datei der Akte darf das Wort nicht verlieren."""
     message = mail()
@@ -486,6 +501,44 @@ def test_a_name_split_by_inline_tags_is_refused_not_leaked(tmp_path: Path, monke
     assert not service().anonymize_file(str(path), profile())[0]
 
 
+@pytest.mark.parametrize("text", ["Heute war Ottilie\nKranewitter beim Termin.",
+                                  "Heute war Ottilie\n   Kranewitter beim Termin.",
+                                  "Anwesend: Ottilie\tKranewitter"])
+def test_a_wrapped_name_is_found_and_replaced(tmp_path, monkeypatch, text):
+    """Das Modell sieht den Namen nur in einer Zeile; im Dokument steht er umbrochen."""
+    one_line_model(monkeypatch, r"Ottilie Kranewitter")
+    path = tmp_path / "brief.txt"
+    path.write_text(text, encoding="utf-8")
+    assert service().anonymize_file(str(path), profile())[0]
+    out = path.read_text(encoding="utf-8")
+    assert "Ottilie" not in out and "Kranewitter" not in out
+
+
+@pytest.mark.parametrize("guess, text", [
+    (r"Ottilie Kranewitter|Kranewitter\s+Logop\u00e4die", "Anwesend: Ottilie Kranewitter\nLogop\u00e4die"),
+])
+def test_the_flowing_reading_does_not_take_the_next_word(monkeypatch, guess, text):
+    one_line_model(monkeypatch, guess)
+    found = service().scan_text_for_sensitive_data(text)["ner_person_names"]
+    assert "Ottilie Kranewitter" in found and not any("Logop" in name for name in found), found
+
+
+def test_cells_below_each_other_are_not_a_wrapped_name(monkeypatch):
+    one_line_model(monkeypatch, r"Telefon Telefon")
+    text = "Telefon\nDauer\nName : Telefon\nTelefon : Dauer"
+    found = service().scan_text_for_sensitive_data(text)
+    assert not found["ner_person_names"] and not found["ner_review_only"]
+
+
+@pytest.mark.parametrize("gap", ["</b> <i>", "</td><td>", "\t", "    "])
+@pytest.mark.parametrize("guess", [r"Ottilie", r"Ottilie Kranewitter|Ottilie"])
+def test_a_surname_split_off_the_first_name_is_listed_for_review(monkeypatch, guess, gap):
+    one_line_model(monkeypatch, guess)
+    text = f"Ottilie Kranewitter war da. Heute war Ottilie{gap}Kranewitter da."
+    found = service().scan_text_for_sensitive_data(text, confirm_names=False)
+    assert "Kranewitter" in found["ner_review_only"]
+
+
 @pytest.mark.parametrize("candidate, learned", [
     ("Ottilie Kranewitter\nLogop\u00e4die", "Ottilie Kranewitter"),
     ("Frau Kranewitter  Ergotherapie", "Frau Kranewitter"),
@@ -494,6 +547,7 @@ def test_a_name_split_by_inline_tags_is_refused_not_leaked(tmp_path: Path, monke
     ("Ottilie Kranewitter\nKiplagat", "Ottilie Kranewitter\nKiplagat"),
     ("Ottilie von\nKranewitter", "Ottilie von\nKranewitter"),
     ("Ottilie Amara  Kranewitter", "Ottilie Amara  Kranewitter"),
+    ("Logop\u00e4die", ""),
     # Familiennamen, die zugleich gewoehnliche Woerter sind: zwei Vornamen oder doppeltes Leerzeichen
     ("Ottilie Brunhild Freitag", "Ottilie Brunhild Freitag"),
     ("Frau Anna Maria Gut", "Frau Anna Maria Gut"),
@@ -503,3 +557,31 @@ def test_a_name_split_by_inline_tags_is_refused_not_leaked(tmp_path: Path, monke
 def test_only_report_words_are_cut_from_a_match(candidate, learned):
     """Ein unbekanntes Wort neben dem Namen bleibt am Treffer: Es koennte selbst ein Name sein."""
     assert core._without_report_words(candidate) == learned
+
+
+@pytest.mark.parametrize("text, listed", [
+    ("Ottilie Kranewitter\nKiplagat", "Kiplagat"),
+    ("Ottilie Kranewitter\nFreitag", "Freitag"),
+    ("<tr><td>Ottilie Kranewitter</td><td>Amara Kiplagat</td></tr>", "Amara Kiplagat"),
+    ("Ottilie Amara\nKranewitter", "Kranewitter"),
+])
+def test_a_name_left_beside_a_name_is_listed_for_review(monkeypatch, text, listed):
+    one_line_model(monkeypatch, r"Ottilie (?:Kranewitter|Amara)")
+    assert listed in service().scan_text_for_sensitive_data(text)["ner_review_only"]
+
+
+@pytest.mark.parametrize("text", [
+    "Ottilie Kranewitter\nLogop\u00e4die",
+    "Teilnehmer:\nOttilie Kranewitter",
+    "Ausgangslage\n\nDas Kind malt gern und baut mit Kl\u00f6tzen.\nElterngespr\u00e4ch",
+])
+def test_ordinary_surroundings_are_not_listed(monkeypatch, text):
+    one_line_model(monkeypatch, r"Ottilie Kranewitter")
+    assert not service().scan_text_for_sensitive_data(text)["ner_review_only"]
+
+
+@pytest.mark.parametrize("surname", ["Schule", "Familie", "Sprache"])
+def test_a_common_word_behind_a_first_name_is_still_listed(monkeypatch, surname):
+    one_line_model(monkeypatch, r"Amara Kiplagat")
+    text = f"Amara Kiplagat\nAnna  {surname}"
+    assert surname in service().scan_text_for_sensitive_data(text)["ner_review_only"]
