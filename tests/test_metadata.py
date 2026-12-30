@@ -459,3 +459,12 @@ def test_generate_fake_date_never_zero_offset():
         fake, offset = _generate_fake_date_same_age("15.03.2016")
         assert offset != 0
         assert fake != "15.03.2016"
+
+
+def test_no_merge_conflict_markers():
+    hits = [path.name for path in REPO_ROOT.rglob("*")
+            if path.suffix in {".py", ".md", ".toml", ".yml", ".json", ".txt"} and ".git" not in path.parts
+            and path.is_file()
+            and any(line.startswith(("<" * 7 + " ", ">" * 7 + " "))
+                    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines())]
+    assert not hits, hits

@@ -27,6 +27,7 @@ from .core import (
     # Datenklassen
     AnonymProfile,
     AnonymResult,
+    ReviewEntry,
     ProgressInfo,
 
     # Schlüssel-Funktionen
@@ -66,6 +67,7 @@ __all__ = [
     "DocumentDeanonymizer",
     "AnonymProfile",
     "AnonymResult",
+    "ReviewEntry",
     "ProgressInfo",
     "create_family_profile",
     # Schlüssel
