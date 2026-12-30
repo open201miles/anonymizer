@@ -1510,7 +1510,7 @@ def _institution_name_end(value: str) -> str:
 # einzige automatische Erkennung fuer unbekannte Drittpersonen (z.B. andere
 # Kinder in Gruppenprotokollen), die sonst nirgends erfasst werden.
 TABLE_ROW_NAME_PATTERN = re.compile(
-    r'^([A-ZÄÖÜ][a-zäöüß]+(?:(?:[^\S\r\n\t]|-)[A-ZÄÖÜ][a-zäöüß]+){1,3})\s*[|\t]',
+    r'^([A-ZÄÖÜ][a-zäöüß]+(?:[\s\-][A-ZÄÖÜ][a-zäöüß]+){1,3})\s*[|\t]',
     re.MULTILINE
 )
 
@@ -1862,41 +1862,48 @@ def ner_ready() -> Tuple[bool, str]:
     return True, ""
 
 
-# Zeile, Zelle oder Spalte; im HTML stehen Tags als Leerzeichen und ergeben ebenfalls zwei davon
-_NAME_BREAK = re.compile("[\\r\\n\\t]+|[ \\u00a0]{2,}")
+# Uebliche Woerter aus Foerderberichten; nur sie werden neben einem Namen nie mitgelernt
+_REPORT_WORDS = frozenset("""
+anamnese beobachtung bericht danke diagnose diagnostik einzelförderung elterngespräch empfehlung entwicklungsbericht
+ergotherapie fazit feinmotorik förderziel förderziele frühförderung grobmotorik gruppe gut heilpädagogik hilfeplan
+kindergarten kommunikation konzentration logopädie motorik pause physiotherapie schule selbstständigkeit sprache
+sprachverständnis teilhabe unterricht verhalten verlauf wahrnehmung ziel
+montag dienstag mittwoch donnerstag freitag samstag sonntag
+""".split())
 
 
-def _name_pieces(candidate: str) -> List[str]:
-    """Ein Treffer ueber eine Zeile, Zelle oder Spalte hinweg: Beginnt er mit einem vollen Namen, zaehlen nur volle Namen.
+def _without_report_words(candidate: str) -> str:
+    """Schneidet Berichtswoerter von den Raendern eines Treffers ("Ottilie Kranewitter  Logopaedie").
 
-    Sonst verschwaende das Wort dahinter ("Logopaedie") mit. In jedem anderen Fall bleibt der Treffer ganz, denn
-    dann ist es womoeglich ein geteilter Name, und ein weggelassener Teil bliebe unbemerkt stehen.
+    Alles andere bleibt: Zu viel Ersetztes holt der Ruecktausch zurueck, ein stehen gebliebener Name bleibt
+    unbemerkt. Steht nur ein Wort daneben und nur ein Leerzeichen dazwischen ("Anna Gut"), kann es der
+    Nachname sein und bleibt.
     """
-    known = DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
-    parts = [part.strip() for part in _NAME_BREAK.split(candidate) if part.strip()]
-    full = [part for part in parts if " " in part and not all(word.lower() in known for word in part.split())]
-    return full if full and full[0] == parts[0] else [candidate.strip()]
+    tokens = re.split(r"(\s+)", candidate.strip())
+    names = [i for i in range(0, len(tokens), 2)
+             if tokens[i].strip(".,;:!?()[]{}\"'-").lower() not in _REPORT_WORDS]
+    if not names:
+        return ""  # "Logopaedie" allein ist kein Name; eingetragene Namen ersetzt das Profil
+    first, last = names[0], names[-1]
+    apart = all(len(gap) > 1 or gap != " " for gap in (tokens[first - 1:first] + tokens[last + 1:last + 2]))
+    if first == last and not apart:
+        return candidate.strip()
+    return "".join(tokens[first:last + 1])
 
 
 # Ein einzelner Zeilenumbruch oder Spaltenabstand zwischen zwei Woertern; eine Leerzeile bleibt Grenze
 _FLOW = re.compile("(?<=\\S)(?:[ \\t\\u00a0]*\\r?\\n[ \\t\\u00a0]*|[ \\t\\u00a0]+)(?=\\S)")
 
 
-def _pieces_in_source(name: str, text: str, others: List[str]) -> List[str]:
-    """Ein Treffer aus der fliessenden Lesart, gegen den Umbruch im Original geprueft (siehe `_name_pieces`)."""
-    if name in text:
-        return [name]
-    source = re.search(r"\s+".join(map(re.escape, name.split())), text)
+def _from_flowing_reading(name: str, text: str) -> str:
+    """Ein Treffer der fliessenden Lesart, am Umbruch im Original geprueft; "" verwirft ihn."""
+    source = re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", text)
     if not source:
-        return [name]
+        return name
     segments = [line.strip() for line in source.group(0).splitlines()]
     if len(segments) > 1 and set(segments) <= {line.strip() for line in text.splitlines()}:
-        return []  # Zellen untereinander ("Name", "Telefon"), kein weicher Umbruch
-    head = _NAME_BREAK.split(source.group(0))[0].strip()
-    if head != source.group(0).strip() and any(other != name and other.endswith(f" {head}") for other in others):
-        return []  # "Zwetschgenbaum Logopaedie": Nachname eines schon gefundenen Namens plus das Wort dahinter
-    pieces = _name_pieces(source.group(0))
-    return [name] if pieces == [source.group(0).strip()] else [" ".join(piece.split()) for piece in pieces]
+        return ""  # Zellen untereinander ("Name", "Telefon"), kein weicher Umbruch
+    return " ".join(_without_report_words(source.group(0)).split())
 
 
 # Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
@@ -1955,8 +1962,10 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
             doc = nlp(chunk)
             chunk_names = set()
             allowed_spans = _whitelist_spans(chunk, whitelist_values)
-            for ent, name in ((ent, part) for ent in doc.ents if ent.label_ in _NER_PERSON_LABELS
-                              for part in _name_pieces(ent.text)):
+            for ent in doc.ents:
+                if ent.label_ not in _NER_PERSON_LABELS:
+                    continue
+                name = _without_report_words(ent.text)
                 if not name or any(ch.isdigit() for ch in name):
                     continue
                 if name.lower() in wl_lower or any(
@@ -2912,8 +2921,7 @@ def _extract_eml_text(filepath: str) -> str:
             if isinstance(payload, str):
                 lines.append(payload)
                 if part.get_content_subtype() == "html":
-                    # Zwischen zwei Block-Tags stehen schon zwei Leerzeichen; ein Umbruch ist nur ein Tag
-                    lines.append(_html_readings(re.sub("(?i)<(?:br|hr)(?![a-z])[^>]*>", "  ", payload))[1])
+                    lines.append(_html_readings(payload)[1])
 
     return "\n".join(lines)
 
@@ -3531,7 +3539,7 @@ class DocumentAnonymizer:
         # Personennamen in Tabellenzeilen (z.B. Teilnehmerlisten in Gruppenprotokollen)
         table_names = TABLE_ROW_NAME_PATTERN.findall(text)
         for name in table_names:
-            cleaned = name.strip()
+            cleaned = _without_report_words(name)
             if cleaned and cleaned not in found["table_row_names"]:
                 if not any(pattern.fullmatch(cleaned) for pattern in _whitelist_patterns(allowed)):
                     found["table_row_names"].append(cleaned)
@@ -3545,13 +3553,21 @@ class DocumentAnonymizer:
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
         rejected: set = set()
-        # Zweite Lesart nur fuer die Suche: weich umbrochene Zeilen und Spalten als laufender Satz.
+        # Zweite Lesart nur fuer die Suche: weich umbrochene Zeilen und Spalten als laufender Satz. Sie fuegt
+        # nur Treffer hinzu; die Suche im Original bleibt, wie sie ist.
         flat = _FLOW.sub(" ", text)
         search_text = text if flat == text else f"{text}\n\n{flat}"
-        candidates = detect_person_names_ner(search_text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
+        candidates = detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
                                              rejected=rejected)
-        for raw_name in dict.fromkeys(piece for found_name in candidates
-                                      for piece in _pieces_in_source(found_name, text, candidates)):
+        if flat != text:
+            flowing = [_from_flowing_reading(name, text) for name in detect_person_names_ner(
+                flat, whitelist=allowed, fail_on_ambiguous=self.require_ner, rejected=rejected)]
+            # Ein neuer Treffer darf einen aus dem Original nur ganz enthalten. Zerschneidet er ihn oder steckt er
+            # darin, bliebe ein Rest stehen, oder der Beleg fuer die Ablehnung ginge verloren.
+            found_before = [name.split() for name in candidates]
+            candidates += [name for name in flowing if all(
+                not set(name.split()) & set(old) or f" {' '.join(old)} " in f" {name} " for old in found_before)]
+        for raw_name in dict.fromkeys(filter(None, candidates)):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
