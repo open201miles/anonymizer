@@ -55,6 +55,11 @@ REMAINS = {
     "gelöscht und geteilt": "<w:p><w:del><w:r><w:delText>Krane</w:delText></w:r>"
                             "<w:r><w:delText>witter</w:delText></w:r></w:del></w:p>",
     "Löschung im Namen": f"<w:p>{run('Krane')}<w:del><w:r><w:delText>r</w:delText></w:r></w:del>{run('witter')}</w:p>",
+    "Ziffer dahinter": f"<w:p>{run('Kranewitter')}{run('12.03.')}</w:p>",
+    "Jahr dahinter": f"<w:p>{run('Kranewitter')}{run('2023')}</w:p>",
+    "Ziffer davor": f"<w:p>{run('3')}{run('Kranewitter')}</w:p>",
+    "Datum davor": f"<w:p>{run('12.03.')}{run('Kranewitter')}</w:p>",
+    "Unterstrich": f"<w:p>{run('Kranewitter')}{run('_Bericht')}</w:p>",
     "Attribut": f"<w:p><w:r><w:drawing descr='Foto Kranewitter'/></w:r>{run('ohne')}</w:p>",
     "über Link geteilt": f"<w:p><w:hyperlink>{run('Krane')}</w:hyperlink>{run('witter')}</w:p>",
     "Einfügung": f"<w:p><w:ins>{run('Krane')}</w:ins><w:sdt><w:sdtContent>{run('witter')}</w:sdtContent></w:sdt></w:p>",
@@ -82,3 +87,12 @@ def test_a_real_remainder_is_still_found(tmp_path: Path, case, part):
 def test_a_word_split_over_runs_is_no_remainder(tmp_path: Path, case):
     path = package(tmp_path / "a.docx", ACCEPTED[case])
     assert not core._package_residuals(path, [("Kranewitter", "Person026")])
+
+
+@pytest.mark.parametrize("hit", ["Kita Entwicklungsbericht\nName", "die\nMutter"])
+def test_a_two_line_hit_without_a_name_part_still_gets_a_mapping(hit):
+    """Ohne Zuordnung lehnt die Schlusskontrolle die Datei ab."""
+    mappings = {}
+    core.DocumentAnonymizer(require_ner=False)._add_scanned_mappings(
+        mappings, {"ner_person_names": [hit]}, source_text=hit + ": Mira")
+    assert hit in mappings["names"]

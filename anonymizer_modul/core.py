@@ -2924,7 +2924,13 @@ def _xml_values(data: bytes) -> Iterable[str]:
         if tag == "p":
             # sichtbarer und gelöschter Text getrennt, sonst läse sich "Krane(r)witter" nicht als Name
             for text_tag in ("t", "delText"):
-                text = "".join(_paragraph_pieces(elem, joined, text_tag))
+                text = ""
+                for piece in _paragraph_pieces(elem, joined, text_tag):
+                    # Buchstabe an Ziffer über eine Laufgrenze bleibt Grenze ("Kranewitter|12.03.")
+                    edge = text[-1:] + piece[:1]
+                    if len(edge) == 2 and edge.isalnum() and edge[0].isalpha() != edge[1].isalpha():
+                        text += "\n"
+                    text += piece
                 if text.strip():
                     yield text
         pending.extend((child, tag) for child in elem)
@@ -4827,6 +4833,7 @@ class DocumentAnonymizer:
                 # Ueber Zeilen oder Zellen bekommt nur ein Wort, das ein Name sein kann, eine Zuordnung. Sonst
                 # wuerden "und" oder "Mutter" in der ganzen Akte ersetzt; das Ganze kommt dann auf die Pruefliste.
                 pieces = [w for w in words if _may_be_a_name_part(w, source_text)]
+                pieces = pieces or [name]  # ohne Zuordnung lehnt die Schlusskontrolle die ganze Datei ab
                 if any(w not in pieces and w.casefold().strip(".") not in _PERSON_TITLES for w in words):
                     scanned_data.setdefault("split_hits", []).append(" ".join(words))
                 # Steht der Name auch in einer Zeile, gilt dort das Ganze wie ohne Umbruch ("Amara Li")
