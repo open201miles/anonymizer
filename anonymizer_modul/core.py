@@ -2583,13 +2583,24 @@ def _identifiers(path: Path) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
-def _identifier_renames(path: Path, replacements: List[Tuple[str, str]]) -> Dict[str, Dict[str, str]]:
-    """Bezeichner mit einem Namen darin -> gültiger Ersatz: {"sheets": {alt: neu}, "ids": {alt: neu}}."""
+def _identifier_renames(path: Path, replacements: List[Tuple[str, str]],
+                        restore: Optional[Dict[str, dict]] = None) -> Dict[str, Dict[str, str]]:
+    """Bezeichner mit einem Namen darin -> gültiger Ersatz: {"sheets": {alt: neu}, "ids": {alt: neu}}.
+
+    restore = bisherige Zuordnung der Akte: Ein dort vergebener Ersatz wird nicht für ein anderes Original
+    wiederverwendet (gekürzte Namen wie "... 2023" und "... 2024" fielen sonst zusammen), sondern durchgezählt.
+    """
+    used: Dict[Tuple[str, str], set] = {}
+    for entry in (restore or {}).values():
+        for group_name in ("sheets", "ids"):
+            for new_name, old_name in entry.get(group_name, {}).items():
+                used.setdefault((group_name, new_name.casefold()), set()).add(old_name)
     found = _identifiers(path)
     taken = {value.casefold() for _kind, value in found}
     renames: Dict[str, Dict[str, str]] = {"sheets": {}, "ids": {}}
     for kind, old in found:
-        group = renames["sheets" if kind == "sheet" else "ids"]
+        group_name = "sheets" if kind == "sheet" else "ids"
+        group = renames[group_name]
         new, count = _replace_mapped_text(old, replacements)
         if not count or old in group:
             continue
@@ -2601,7 +2612,7 @@ def _identifier_renames(path: Path, replacements: List[Tuple[str, str]]) -> Dict
                 base = "n_" + base
         limit = _IDENTIFIER_LIMITS[kind]
         safe, number = base[:limit], 1
-        while safe.casefold() in taken:
+        while safe.casefold() in taken or used.get((group_name, safe.casefold()), {old}) != {old}:
             number += 1
             safe = f"{base[:limit - len(str(number)) - 1]}_{number}"
         taken.add(safe.casefold())
@@ -2662,28 +2673,28 @@ def _rename_identifiers(path: Path, renames: Dict[str, Dict[str, str]]) -> None:
 def _restore_entry(profile: "AnonymProfile", key: str, present: set) -> Tuple[dict, set]:
     """Zuordnung am Inhalt finden, nicht am Dateinamen: Dateien werden vor und nach der KI umbenannt.
 
-    present = {(Gruppe, Bezeichner)} der Datei. Liefert ({(Gruppe, neu): alt}, was fehlt oder mehrdeutig ist);
-    "" heißt: mehrere Einträge widersprechen sich, nicht raten.
+    present = {(Gruppe, Bezeichner)} der Datei. Liefert ({(Gruppe, neu): alt}, was fehlt oder mehrdeutig ist).
+    Mehrdeutig (Schlüssel aus früheren Fassungen, "") wird nie geraten, auch nicht über den Dateinamen.
     """
     def items(entry: dict) -> dict:
         return {(group, new): old for group in ("sheets", "ids") for new, old in entry.get(group, {}).items()}
 
     entries = [items(entry) for entry in profile.restore.values()]
-    known = present & {item for entry in entries for item in entry}
-    named = items(profile.restore.get(unicodedata.normalize("NFC", key), {}))
-    if known and set(named) == known:  # Name und Inhalt passen zusammen
-        pool = [named]
-    else:
-        pool = [e for e in entries if known and set(e) == known] or [e for e in entries if known & set(e)]
-        if known & set(named):
-            pool.append(named)
-    merged: dict = {}
-    for entry in pool:
+    olds: Dict[tuple, set] = {}
+    for entry in entries:
         for item, old in entry.items():
-            merged[item] = old if merged.get(item, old) == old else ""
-    expected = set(named or (pool[0] if len(pool) == 1 else {}))
-    lost = (expected - present) | {item for item in known if not merged.get(item)}
-    return {item: old for item, old in merged.items() if old and item in present}, lost
+            olds.setdefault(item, set()).add(old)
+    known = present & set(olds)
+    found = {item: next(iter(olds[item])) for item in known if len(olds[item]) == 1 and "" not in olds[item]}
+    targets = [(item[0], old.casefold()) for item, old in found.items()]
+    found = {item: old for item, old in found.items() if targets.count((item[0], old.casefold())) == 1}
+    # Was zu dieser Datei gehörte und fehlt: der Eintrag unter ihrem Namen, sonst der eine mit den meisten Treffern
+    named = items(profile.restore.get(unicodedata.normalize("NFC", key), {}))
+    if not known & set(named):
+        best = max((len(known & set(e)) for e in entries), default=0)
+        matches = {tuple(sorted(e)) for e in entries if best and len(known & set(e)) == best}
+        named = dict.fromkeys(matches.pop()) if len(matches) == 1 else (named if not known else {})
+    return found, (set(named) - present) | (known - set(found))
 
 
 _PLACEHOLDER_IN_IDENTIFIER = re.compile(r"[A-Z]+(?:_[A-Z]+)*_\d+_ANON")
@@ -2694,8 +2705,17 @@ def _still_replaced(path: Path, profile: "AnonymProfile") -> set:
     words = {word.casefold() for value in (profile.tarnname, *profile.mappings.get("names", {}).values())
              if not _PLACEHOLDER_IN_IDENTIFIER.search(value or "") for word in re.findall(r"[^\W\d_]{3,}", value or "")}
     patterns = [re.escape(w) if len(w) > 3 else rf"(?<![^\W\d_]){re.escape(w)}(?![^\W\d_])" for w in words]
-    return {value for _kind, value in _identifiers(path)
-            if _PLACEHOLDER_IN_IDENTIFIER.search(value)
+    covers = words | {"person_"}
+
+    def cut_off(kind: str, value: str) -> bool:
+        """Am Längenlimit abgeschnittener Ersatzwert ("... Tarnle", "... PERSON_0")."""
+        if len(value) < _IDENTIFIER_LIMITS[kind] - 3:
+            return False
+        tail = re.search(r"(person_\d*|[^\W\d_]{3,})(?:_\d+)?$", value.casefold())
+        return bool(tail) and any(word.startswith(tail.group(1).rstrip("0123456789")) for word in covers)
+
+    return {value for kind, value in _identifiers(path)
+            if _PLACEHOLDER_IN_IDENTIFIER.search(value) or cut_off(kind, value)
             or any(re.search(pattern, value.casefold()) for pattern in patterns)}
 
 
@@ -2844,9 +2864,10 @@ def _rewrite_xml_payload(data: bytes, replacements: List[Tuple[str, str]], *, te
     return out, count
 
 
-def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> int:
+def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]],
+                            restore: Optional[Dict[str, dict]] = None) -> int:
     _validate_archive(path)
-    renames = _identifier_renames(path, replacements)
+    renames = _identifier_renames(path, replacements, restore)
     count = 0
     fd, temp_name = tempfile.mkstemp(prefix="anonymizer_ooxml_", suffix=path.suffix)
     os.close(fd)
@@ -5034,10 +5055,10 @@ class DocumentAnonymizer:
                     self._removed_images += blanked
                     logger.warning("%d eingebettete Bilder wurden entfernt.", blanked)
             extra = _replace_mapped_text(_extract_ooxml_package_text(path), self._sorted_replacements(profile))[1]
-            renames = _identifier_renames(path, self._sorted_replacements(profile))
+            renames = _identifier_renames(path, self._sorted_replacements(profile), profile.restore)
             self._renames = {kind: {new: old for old, new in group.items()} for kind, group in renames.items() if group}
             # Vor dem Fließtext, weil dessen Schlusskontrolle das ganze Paket liest.
-            _sanitize_ooxml_package(path, self._sorted_replacements(profile))
+            _sanitize_ooxml_package(path, self._sorted_replacements(profile), profile.restore)
         success, count = self._apply_to_body(path, profile)
         if success and original is not None:
             _restore_unchanged_parts(original, path)
