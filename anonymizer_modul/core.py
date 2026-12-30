@@ -1881,12 +1881,68 @@ def _without_report_words(candidate: str) -> str:
     names = [i for i in range(0, len(tokens), 2)
              if tokens[i].strip(".,;:!?()[]{}\"'-").lower() not in _REPORT_WORDS]
     if not names:
-        return candidate.strip()
+        return ""  # "Logopaedie" allein ist kein Name; eingetragene Namen ersetzt das Profil
     first, last = names[0], names[-1]
     apart = all(len(gap) > 1 or gap != " " for gap in (tokens[first - 1:first] + tokens[last + 1:last + 2]))
     if first == last and not apart:
         return candidate.strip()
     return "".join(tokens[first:last + 1])
+
+
+# Ein einzelner Zeilenumbruch oder Spaltenabstand zwischen zwei Woertern; eine Leerzeile bleibt Grenze
+_FLOW = re.compile("(?<=\\S)(?:[ \\t\\u00a0]*\\r?\\n[ \\t\\u00a0]*|[ \\t\\u00a0]+)(?=\\S)")
+
+
+def _from_flowing_reading(name: str, text: str) -> str:
+    """Ein Treffer der fliessenden Lesart, am Umbruch im Original geprueft; "" verwirft ihn."""
+    source = re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", text)
+    if not source:
+        return name
+    segments = [line.strip() for line in source.group(0).splitlines()]
+    if len(segments) > 1 and set(segments) <= {line.strip() for line in text.splitlines()}:
+        return ""  # Zellen untereinander ("Name", "Telefon"), kein weicher Umbruch
+    return " ".join(_without_report_words(source.group(0)).split())
+
+
+# Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
+_SPLIT_GAP = r"(?:[ \t\u00a0]*(?:<[^>\n]*>[ \t\u00a0]*)+|\t|[ \u00a0]{2,})"
+
+
+def _split_off_surnames(names: List[str], text: str) -> List[str]:
+    """Nachnamen, die nur ein Tag oder eine Spalte vom Vornamen trennt: zum Pruefen nennen.
+
+    Ersetzt wird ueber ein Tag hinweg nie; ohne diesen Hinweis bliebe der Nachname wortlos stehen.
+    """
+    pairs = {(name.split()[0], name.split()[-1] if " " in name else r"[A-ZÄÖÜ][\w-]+") for name in names}
+    return [found.group(1) for first, last in pairs for found in re.finditer(
+        rf"(?<!\w){re.escape(first)}{_SPLIT_GAP}({last if last.startswith('[') else re.escape(last)})(?!\w)", text)]
+
+
+_SEGMENT = re.compile(r"<[^>\n]*>|[\r\n\t|,;.!?()]+|[ \u00a0]{2,}")
+_NAME_SHAPED = re.compile(r"(?:(?:[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)?|von|van|de|zu)(?:[ \u00a0]|$)){1,3}")
+
+
+def _name_suspects(text: str, names: Iterable[str]) -> List[str]:
+    """Zeilen, Zellen und Spalten, die wie ein Name aussehen und neben einem Namen stehen: zum Pruefen nennen.
+
+    Ohne Satz drumherum findet das Modell oft nichts. Ein Nachbar eines Namens aus ein bis drei grossen Woertern
+    ist dann womoeglich die naechste Person oder der Rest desselben Namens.
+    """
+    names = set(names)
+    firsts = DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+    known = {word for name in names for word in name.split() if word[:1].isupper()} - {"Frau", "Herr", "Dr.", "Prof."}
+    segments = [part.strip() for part in _SEGMENT.split(text) if part.strip()]
+    firsts |= {name.split()[0].lower() for name in names if len(name.split()) > 1}
+    named = [any(word in known or word.lower() in firsts for word in part.split()) for part in segments]
+    found = []
+    for index, part in enumerate(segments):
+        if part in names or not any(named[max(index - 1, 0):index + 2]) or not _NAME_SHAPED.fullmatch(part):
+            continue
+        # Direkt hinter einem Vornamen kann auch "Schule" oder "Familie" der Nachname sein
+        after_first_name = index > 0 and segments[index - 1].split()[-1].lower() in firsts
+        if after_first_name or not all(word.lower() in _REPORT_WORDS | _NER_COMMON_WORDS for word in part.split()):
+            found.append(part)
+    return found
 
 
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
@@ -3582,8 +3638,21 @@ class DocumentAnonymizer:
         # die keine Regel/Liste explizit vorgesehen hat.
         ner_names = []
         rejected: set = set()
-        for raw_name in detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
-                                                rejected=rejected):
+        # Zweite Lesart nur fuer die Suche: weich umbrochene Zeilen und Spalten als laufender Satz. Sie fuegt
+        # nur Treffer hinzu; die Suche im Original bleibt, wie sie ist.
+        flat = _FLOW.sub(" ", text)
+        search_text = text if flat == text else f"{text}\n\n{flat}"
+        candidates = detect_person_names_ner(text, whitelist=allowed, fail_on_ambiguous=self.require_ner,
+                                             rejected=rejected)
+        if flat != text:
+            flowing = [_from_flowing_reading(name, text) for name in detect_person_names_ner(
+                flat, whitelist=allowed, fail_on_ambiguous=self.require_ner, rejected=rejected)]
+            # Ein neuer Treffer darf einen aus dem Original nur ganz enthalten. Zerschneidet er ihn oder steckt er
+            # darin, bliebe ein Rest stehen, oder der Beleg fuer die Ablehnung ginge verloren.
+            found_before = [name.split() for name in candidates]
+            candidates += [name for name in flowing if all(
+                not set(name.split()) & set(old) or f" {' '.join(old)} " in f" {name} " for old in found_before)]
+        for raw_name in dict.fromkeys(filter(None, candidates)):
             name = _strip_whitelisted_spans(raw_name, allowed).strip()
             if (not name or _is_fully_whitelisted(raw_name, allowed)
                     or not _looks_like_person_name(name)
@@ -3594,10 +3663,12 @@ class DocumentAnonymizer:
                 continue
             _append_unique(ner_names, name)
         if confirm_names:
-            confirmed = _confirmed_names(ner_names, text)
+            confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
         found["ner_person_names"] = ner_names
+        rejected.update(_split_off_surnames(ner_names, text))
+        rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
         found["ner_review_only"] = sorted(rejected - set(ner_names))
         found["emails"] = _find_sensitive_emails(text, [*ner_names, *found["table_row_names"]], allowed,
             _terms_in_addresses(manual_terms or [], found), trusted_names=known_names or [])
