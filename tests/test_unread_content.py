@@ -585,3 +585,103 @@ def test_a_common_word_behind_a_first_name_is_still_listed(monkeypatch, surname)
     one_line_model(monkeypatch, r"Amara Kiplagat")
     text = f"Amara Kiplagat\nAnna  {surname}"
     assert surname in service().scan_text_for_sensitive_data(text)["ner_review_only"]
+
+
+# Bilder in docx/xlsx: geleert statt abgelehnt; Einbettungen bleiben gesperrt, mit Grund.
+def _docx_with_logo(tmp_path: Path, extra: str = "") -> Path:
+    import io
+    import struct
+    import zlib
+
+    docx = pytest.importorskip("docx")
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"\0\x10\x20")) + chunk(b"IEND", b""))
+    document = docx.Document()
+    document.add_paragraph(f"Bericht zu {NAME}.")
+    document.add_picture(io.BytesIO(png))
+    document.sections[0].header.paragraphs[0].add_run().add_picture(io.BytesIO(png))
+    for shape in document.element.body.iter():
+        if shape.tag.endswith("}docPr"):
+            shape.set("descr", "Logo Praxis Hollerbusch")
+            shape.set("title", "Hollerbusch > Kopf")
+    path = tmp_path / "bericht.docx"
+    document.save(path)
+    if extra:
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr(extra, b"Zwetschgenbaum")
+    return path
+
+
+def _parts(path: Path) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def test_docx_pictures_are_blanked_with_their_descriptions(tmp_path: Path, caplog):
+    path = _docx_with_logo(tmp_path)
+    logo = [data for name, data in _parts(path).items() if name.startswith("word/media/")]
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    success, _ = anonymizer.anonymize_file(str(path), profile)
+    assert success, anonymizer.rejection_reason
+    parts = _parts(path)
+    assert not any(data in logo for data in parts.values())
+    assert not any(b"Zwetschgenbaum" in data or b"Hollerbusch" in data for data in parts.values())
+    assert anonymizer._removed_images == 1 and "Bilder wurden entfernt" in caplog.text
+    pytest.importorskip("docx").Document(str(path))  # Paket bleibt lesbar
+
+    # Zurücksetzen lässt Bilder stehen
+    (tmp_path / "zurueck").mkdir()
+    restored = _docx_with_logo(tmp_path / "zurueck")
+    assert core.DocumentDeanonymizer().deanonymize_file(str(restored), profile)[0]
+    assert any(data in logo for data in _parts(restored).values())
+
+
+@pytest.mark.parametrize("part, expected", [
+    ("word/embeddings/oleObject1.bin", "eingebettete Datei"),
+    ("word/media/image9.emf", "Format"),
+    ("word/media/hdphoto1.wdp", "Format"),
+])
+def test_refused_package_names_its_reason(tmp_path: Path, part, expected):
+    path = _docx_with_logo(tmp_path, part)
+    before = path.read_bytes()
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    assert not anonymizer.anonymize_file(str(path), profile)[0]
+    assert expected in anonymizer.rejection_reason
+    assert expected in anonymizer.unreadable_reason(path)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("markup", ['<img src="data:image/png;base64,AAAA">', None])
+def test_mail_picture_note_for_the_local_path(tmp_path: Path, markup):
+    path = tmp_path / "post.eml"
+    if markup:
+        message = EmailMessage()
+        message.set_content(f"<p>Hallo.</p>{markup}", subtype="html")
+    else:
+        message = with_signature_logo()
+    path.write_bytes(message.as_bytes())
+    assert core._inline_picture_reason(path) == "eingebettetes Bild"
+    plain = EmailMessage()
+    plain.set_content("Hallo.")
+    path.write_bytes(plain.as_bytes())
+    assert core._inline_picture_reason(path) == ""
+
+
+def test_xlsx_picture_part_does_not_block_and_does_not_survive(tmp_path: Path):
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.Workbook()
+    workbook.active["A1"] = f"Bericht zu {NAME}."
+    path = tmp_path / "liste.xlsx"
+    workbook.save(path)
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr("xl/media/image1.PNG", b"Zwetschgenbaum-Bild")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    assert anonymizer.anonymize_file(str(path), profile)[0], anonymizer.rejection_reason
+    assert not any(b"Zwetschgenbaum" in data for data in _parts(path).values())

@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Behoben
+- DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP und SVG werden durch eine leere Fläche ersetzt, die Bildbeschreibungen geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
+- Jede Ablehnung nennt in `rejection_reason` einen Grund in einem Satz, auch bei eingebetteter Datei, Makro, nicht entfernbarem Bildformat, unbekanntem Dateiformat oder unlesbarer Datei.
+- `_inline_picture_reason()`: Hinweis „eingebettetes Bild“ für Mails auf Wegen, die nur den Text lesen.
 - Namen, die nur das Modell findet, bleiben seltener still stehen: Gesucht wird zusätzlich in einer Lesart, in der ein einzelner Zeilenumbruch oder ein Spaltenabstand wie ein Leerzeichen zählt (Leerzeile bleibt Grenze; Zellen untereinander werden nicht verbunden). Steht nach der Ersetzung ein Nachname nur durch ein Tag oder eine Spalte vom Vornamen getrennt, erscheint er in der Prüfliste. Ebenso großgeschriebene Wörter, die in einer eigenen Zeile, Zelle oder Spalte neben einem Namen stehen.
 - Eindeutige Fachwörter (z. B. „Logopädie“, „Ergotherapie“, „Frühförderung“) neben einem erkannten Namen werden nicht mehr mit ihm gelernt und verschwinden deshalb nicht mehr aus der Akte. Jedes andere Wort bleibt am Treffer, denn es kann selbst ein Name sein. Steht ein solches Wort allein, gilt es nicht als Name.
 - Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
