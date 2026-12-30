@@ -683,6 +683,17 @@ class _WordName(str):
     """Suchbegriff, der nicht am Satzanfang und nicht nach einem Artikel als Name zaehlt, ausser nach einer Anrede."""
 
 
+class _BesideName(_WordName):
+    """Wortgleicher Name, bei dem hier der eingetragene Vorname direkt daneben steht ("KOCH, Ottilie")."""
+    partners: str = ""  # Alternativen als Muster
+
+    def beside(self, match: "re.Match") -> bool:
+        text = match.string
+        return match.group(0)[:1].isupper() and bool(
+            re.search(rf"(?i)(?<!\w)(?:{self.partners}),?[ \t]+$", text[max(0, match.start() - 80):match.start()])
+            or re.match(rf"(?i),?[ \t]+(?:{self.partners})(?!\w)", text[match.end():match.end() + 80]))
+
+
 class _GluedName(str):
     """Eingetragener Name ohne Wortgrenze ("KranewitterMathe", "JKranewitter"); ersetzt nur, wo es sicher ist."""
     allowed: Tuple["re.Pattern", ...] = ()
@@ -776,7 +787,7 @@ def _leftover_words(text: str, replacements: List[Tuple[str, str]], profile: "An
     """Schlusskontrolle: Was bliebe von Namen stehen? Jeder Treffer ist ganz ersetzt oder steht zum Prüfen da."""
     taken = bytearray(len(text))
     for old, _new in replacements:
-        if isinstance(old, (_GluedName, _DigitName)):
+        if isinstance(old, (_GluedName, _DigitName, _BesideName)):
             continue
         for match in _term_pattern(old, ignore_case=False).finditer(text):
             taken[match.start():match.end()] = b"\1" * len(match.group(0))
@@ -1026,7 +1037,10 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str,
 
     def replace(match):
         nonlocal count
-        if isinstance(old, _WordName) and not _names_a_person(match):
+        if isinstance(old, _BesideName):
+            if not old.beside(match):
+                return match.group(0)
+        elif isinstance(old, _WordName) and not _names_a_person(match):
             return match.group(0)
         if any(start <= match.start() and match.end() <= end for start, end in email_spans):
             return match.group(0)
@@ -6006,7 +6020,25 @@ class DocumentAnonymizer:
                   and old.casefold() not in _NOT_A_NAME_PART
                   and (re.fullmatch(r"\[PERSON_\d+_ANON\]", new)
                        or len(new) >= 4 and new.isalpha() and back.get(new) == old)]
-        return [(_WordName(old) if old in guarded else old, new) for old, new in ordered] + digits + glued + [
+        plain = [(_WordName(old) if old in guarded else old, new) for old, new in ordered]
+        # "Koch, Ottilie": neben dem eingetragenen Vornamen ist das Wort der Name. Das muss vor den Vornamen laufen,
+        # sonst steht dort schon der Ersatz; volle Namen und Adressen gehen weiter zuerst.
+        beside = []
+        for old, new in ordered:
+            partners = {word for key in profile.mappings.get("names", {})
+                        for words in [re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", key)]
+                        if old.casefold() in (w.casefold() for w in words)
+                        for word in words if word.casefold() not in (old.casefold(), *_PERSON_TITLES, *_NOT_A_NAME_PART)
+                        } if old in guarded else set()
+            if partners:
+                name = _BesideName(old)
+                name.partners = "|".join(map(re.escape, sorted(partners, key=len, reverse=True)))
+                beside.append((name, new))
+        if beside:
+            plain.sort(key=lambda pair: not re.search(r"[\s@]", pair[0]))  # stabil: Länge bleibt je Gruppe
+            split = sum(bool(re.search(r"[\s@]", old)) for old, _new in plain)
+            plain[split:split] = beside
+        return plain + digits + glued + [
             (str(old), new) for old, new in glued]  # was das Trennen erst freigelegt hat ("OttilieKranewitter")
 
     def _anonymize_eml(self, path: Path, profile: AnonymProfile) -> Tuple[bool, int]:

@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Weitere Personen mit einem Nachnamen, der auch ein Wort ist: Steht der eingetragene Vorname direkt daneben
+  („KOCH, Ottilie“), wird der Nachname ersetzt. Ohne Vornamen daneben bleibt er auf der Prüfliste.
 - Weiches Trennzeichen und Zeichen ohne Breite mitten im Namen ließen ihn stehen. Für den Abgleich zählen sie nicht mehr;
   nach dem Rücktausch steht der Name ohne sie da, der übrige Text bleibt zeichengenau.
 - DOCX: Eine über mehrere Läufe geteilte Feldanweisung mit einem Namen blieb unbemerkt; die Rest-Prüfung liest sie am Stück.
