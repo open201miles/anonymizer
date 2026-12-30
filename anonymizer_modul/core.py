@@ -737,13 +737,13 @@ def _replace_glued(text: str, old: "_GluedName", new: str, hold) -> Tuple[str, i
             return match.group(0)
         token = re.search(r"\S*$", match.string[:start]).group(0) + re.match(r"\S*", match.string[start:]).group(0)
         # Andere Schreibweise ("KRANEWITTER") käme verändert zurück: stehen lassen, die Prüfliste nennt sie
-        if (match.group(0) != old or _CODE_TOKEN.search(token) or not _is_delimited(match.string, start, end)
+        if (_UNSEEN.sub("", match.group(0)) != old or _CODE_TOKEN.search(token) or not _is_delimited(match.string, start, end)
                 or any(a <= start and end <= b for a, b in kept)):
             return match.group(0)
         count += 1
         return hold(new)
 
-    text = re.sub(re.escape(old), replace, text, flags=re.IGNORECASE)
+    text = re.sub(_spread(old), replace, text, flags=re.IGNORECASE)
     return text, count
 
 
@@ -763,9 +763,10 @@ def _replace_at_digit(text: str, old: str, new: str, hold) -> Tuple[str, int]:
     def replace(match):
         nonlocal count
         start, end = match.span()
-        before, after = match.string[max(0, start - 1):start], match.string[end:end + 1]
-        head = re.search(r"\S*$", match.string[:start]).group(0)
-        tail = re.match(r"\S*", match.string[end:]).group(0)
+        left, right = _UNSEEN.sub("", match.string[:start]), _UNSEEN.sub("", match.string[end:])
+        before, after = left[-1:], right[:1]
+        head = re.search(r"\S*$", left).group(0)
+        tail = re.match(r"\S*", right).group(0)
         if (before.isalpha() or after.isalpha() or not re.search(r"[\d_]", before + after)
                 or _NOT_PROSE.search(head + match.group(0) + tail)
                 or re.search(r"\.[A-Za-z]{2,5}\b", tail)):  # Dateiendung oder Domain
@@ -773,7 +774,7 @@ def _replace_at_digit(text: str, old: str, new: str, hold) -> Tuple[str, int]:
         count += 1
         return hold(new)
 
-    return re.sub(re.escape(old), replace, text), count
+    return re.sub(_spread(old), replace, text), count
 
 
 def _plain(replacements: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
@@ -805,7 +806,7 @@ def _leftover_words(text: str, replacements: List[Tuple[str, str]], profile: "An
         result = result.replace(value, " ")
     for pattern in _whitelist_patterns(profile.whitelist or []):
         result = pattern.sub(" ", result)
-    result = unicodedata.normalize("NFC", result)
+    result = unicodedata.normalize("NFC", _UNSEEN.sub("", result))
     for key in profile.mappings.get("names", {}):
         for part in re.findall(r"[^\W\d_]{2,4}", unicodedata.normalize("NFC", key)):
             name = re.escape(part[:1].upper() + part[1:])
@@ -965,6 +966,16 @@ def not_inside_range(term: str) -> str:
 _SHORT_WORDS = r"(?<![^\W_])(?i:als|ans|aus|bin|bis|das|dein|den|des|dies|din|las|los|ein|eis|hin|ihn|ins|man|obs|ums|uns|von|was|wen)(?![^\W_])"
 
 
+# Weiches Trennzeichen und Zeichen ohne Breite: unsichtbar, teilen aber für den Abgleich keinen Namen
+_INVISIBLE = "\u00ad\u200b\u200c\u200d\u2060\ufeff"
+_UNSEEN = re.compile(f"[{_INVISIBLE}]")
+
+
+def _spread(part: str) -> str:
+    """Muster für ``part``, auch wenn unsichtbare Zeichen dazwischen stehen."""
+    return f"[{_INVISIBLE}]*".join(map(re.escape, part))
+
+
 @lru_cache(maxsize=8192)
 def _term_pattern(old: str, *, ignore_case: bool = True) -> "re.Pattern":
     value = old.strip()
@@ -975,7 +986,7 @@ def _term_pattern(old: str, *, ignore_case: bool = True) -> "re.Pattern":
     sfx = f"(?P<sfx>{INFLECTION_SUFFIX})?" if value[-1].isalpha() and len(value) >= 3 else "(?P<sfx>)"
     if len(value) == 2 and value.isalpha():
         left, sfx = left + f"(?!{_SHORT_WORDS})", "(?P<sfx>s)?"
-    body = r"([\s_]+)".join(re.escape(part) for part in re.split(r"\s+", value))
+    body = r"([\s_]+)".join(_spread(part) for part in re.split(r"\s+", value))
     return re.compile(left + body + sfx + right, re.IGNORECASE if ignore_case else 0)
 
 
@@ -2197,6 +2208,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
     Returns:
         Sortierte Liste eindeutiger erkannter Personennamen
     """
+    text = _UNSEEN.sub("", text)  # nur fürs Erkennen; ersetzt wird im unveränderten Text
     if not text.strip():
         return []
 
@@ -2980,7 +2992,8 @@ def _xml_values(data: bytes) -> Iterable[str]:
         tag = elem.tag.rsplit("}", 1)[-1]
         if tag == "p":
             # sichtbarer und gelöschter Text getrennt, sonst läse sich "Krane(r)witter" nicht als Name
-            for text_tag in ("t", "delText"):
+            # Feldanweisungen ebenso: Word teilt auch sie auf Läufe
+            for text_tag in ("t", "delText", "instrText"):
                 text = ""
                 for piece in _paragraph_pieces(elem, joined, text_tag):
                     # Buchstabe an Ziffer über eine Laufgrenze bleibt Grenze ("Kranewitter|12.03.")
