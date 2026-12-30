@@ -225,6 +225,7 @@ sequenceDiagram
 - PDFs are written as text; the original layout cannot be restored from it.
 - Restoring takes file names, sheet names, bookmarks and defined names from the mapping in the encrypted key; what can no longer be found is reported. After anonymizing single files the host must save the key again (`profile.key_unsaved`). Do not use a key written by this version with an older one: it ignores the mapping without saying so.
 - What still needs a look is listed in `AnonymResult.review_list` (word, context, place, reason, count); `anonymize --review-list` prints it. The list contains real names: show it locally, never store it next to the output or log it.
+- The list is ranked (`likely`): probable names first, probable ordinary words after them. `mark_not_a_name(words, profile)` remembers "not a name" for one case (save the key again); without `profile`, or `anonymizer not-a-name Word`, for all cases.
 
 ---
 

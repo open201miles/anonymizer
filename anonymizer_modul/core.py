@@ -205,6 +205,7 @@ class ReviewEntry:
     location: str  # "Absatz 3", "Seite 2", "Blatt X, Zelle B4", "Dateiname" ...
     reason: str
     count: int = 1
+    likely: bool = True  # erste Stufe "wahrscheinlich Name", sonst "vermutlich Wort"
 
 
 @dataclass
@@ -3126,6 +3127,117 @@ def _review_entries(items, path: Path, text: str) -> List[ReviewEntry]:
     return entries
 
 
+_REVIEW_NEIGHBOR = "Steht direkt neben einem Namen; wahrscheinlich Teil davon"
+_ARTICLES = r"(?:[Dd](?:er|ie|as|en|em|es)|[Ee]in(?:e[mnrs]?)?|[Ii]m|[Aa]m|[Zz]um|[Zz]ur|[Bb]eim|[Vv]om)"
+_TITLE_BEFORE = r"(?:Frau|Herrn?|Fr\.|Hr\.|Familie|Fam\.|Dr\.|Prof\.)[ \t]+"
+
+
+# Nur für die Rangfolge der Prüfliste: häufige Berichtswörter ohne Artikel (Überschriften, Stichpunkte)
+_RANK_WORDS = frozenset("""
+abschluss ausblick ausdauer befund empfehlung konzentration motorik mutter schulvorbereitung selbstständigkeit
+sprache stifthaltung teilhabe vater verhalten verlauf wahrnehmung wortschatz ziel ziele
+""".split())
+
+
+def _first_names() -> set:
+    return DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
+
+
+def _neighbor_words(segments, replacements: set) -> Dict[str, str]:
+    """Großgeschriebene Wörter, die direkt hinter einem Ersatzwert, einer Anrede oder einem Vornamen stehen
+    bleiben: {casefold: Wort}. Steht auch der Vorname noch da, zählen beide zusammen."""
+    found: Dict[str, str] = {}
+    pair = re.compile(r"(?<![\w-])(?=([^\W\d_][\w-]*)(\]?\.?[ \t]+)([A-ZÄÖÜ][^\W\d_]+(?:-[A-ZÄÖÜ][^\W\d_]+)?))")
+    for _location, segment in segments:
+        for match in pair.finditer(segment):
+            anchor, gap, word = match.groups()
+            key = anchor.casefold()
+            replaced = key in replacements or re.fullmatch(r"[A-Z_]+_\d+_ANON", anchor)
+            title = key in _PERSON_TITLES
+            first = anchor[:1].isupper() and key in _first_names()
+            if not (replaced or title or first) or ("." in gap and not title):
+                continue
+            if word.casefold() in replacements | _PERSON_TITLES | _NOT_A_NAME_PART | _first_names():
+                continue
+            if first and not replaced:
+                word = f"{anchor} {word}"
+            found.setdefault(word.casefold(), word)
+    return found
+
+
+def _has_title_or_first_name(word: str, text: str) -> bool:
+    if any(token in _first_names() for token in word.casefold().split()):
+        return True
+    escaped = re.escape(word)
+    return bool(re.search(_TITLE_BEFORE + escaped, text, re.IGNORECASE)) or any(
+        before.casefold() in _first_names()
+        for before in re.findall(r"([^\W\d_]+)[ \t]+" + escaped + r"(?!\w)", text, re.IGNORECASE))
+
+
+def _is_probably_a_word(word: str, text: str) -> bool:
+    """Nur bei Gegenbeweis in die zweite Stufe: bekanntes Wort oder immer mit Artikel, nie mit Anrede oder Vorname."""
+    if _has_title_or_first_name(word, text):
+        return False
+    parts = word.split()
+    if len(parts) > 1 and re.fullmatch(_ARTICLES, parts[0]):  # "Die Mutter"
+        return len(parts) == 2
+    tokens = word.casefold().split()
+    escaped = re.escape(word)
+    vocabulary = {w.casefold() for w in _REPORT_WORDS | _NER_COMMON_WORDS | _CALENDAR_WORDS | _RANK_WORDS}
+    if all(token in vocabulary for token in tokens):
+        return True
+    total = len(re.findall(r"(?<!\w)" + escaped + r"(?!\w)", text))
+    return len(tokens) == 1 and total > 0 and total == len(
+        re.findall(r"(?<!\w)" + _ARTICLES + r"[ \t]+" + escaped + r"(?!\w)", text))
+
+
+def _words_file() -> Path:
+    return Path(os.environ.get("ANONYMIZER_HOME", Path.home() / ".anonymizer")) / "anonymizer_whitelist.json"
+
+
+def _shared_words() -> List[str]:
+    """Für alle Akten gemerkte "ist kein Name". Sie nehmen nur Einträge von der Prüfliste, ersetzen bleibt wie es ist."""
+    try:
+        return list(json.loads(_words_file().read_text(encoding="utf-8")).get("words", []))
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def mark_not_a_name(words: Iterable[str], profile: "AnonymProfile | None" = None) -> List[str]:
+    """Merkt "ist kein Name": mit profile für diese Akte (Schlüssel danach neu speichern), sonst für alle.
+
+    Für alle gilt es nur für die Prüfliste und nie für etwas mit Anrede oder Vorname. Ein eingetragener Name wird
+    in keinem Fall angenommen. Liefert die angenommenen Wörter.
+    """
+    registered = set()
+    if profile is not None:
+        registered = {part.casefold() for name in profile.mappings.get("names", {}) for part in re.split(r"[\s-]+", name)}
+    accepted = []
+    for word in words:
+        word = " ".join(word.split())
+        tokens = [t.strip(".").casefold() for t in re.split(r"[\s-]+", word) if t.strip(".")]
+        if not tokens or registered.intersection(tokens):
+            continue
+        if profile is None and any(t in _PERSON_TITLES or t in _first_names() for t in tokens):
+            continue
+        accepted.append(word)
+    if not accepted:
+        return []
+    if profile is not None:
+        profile.whitelist = sorted(set(profile.whitelist or []) | set(accepted))
+        profile.key_unsaved = True
+    else:
+        path = _words_file()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        data["words"] = sorted(set(data.get("words", [])) | set(accepted))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return accepted
+
+
 def _external_paths(path: Path) -> List[ReviewEntry]:
     """Verweise auf andere Dateien: Ihr Pfad kann Namen tragen, die niemand eingetragen hat."""
     if path.suffix.lower() not in (".docx", ".xlsx"):
@@ -5070,15 +5182,12 @@ class DocumentAnonymizer:
         glued -= {word.casefold() for word in left | detected}
         # Steht ein Ersatzname schon vorher im Text, kann der Rücktausch ihn nicht vom eigenen unterscheiden
         taken = {new for new in profile.mappings.get("names", {}).values() if len(new) >= 5 and new in text}
-        self.review_list = _review_entries(
+        entries = _review_entries(
             [(word, _REVIEW_PART_OF_NAME, lambda match: not _names_a_person(match)) for word in sorted(left)]
             + [(word, _REVIEW_DETECTED, None) for word in sorted(detected)]
             + [(word, _REVIEW_LEFT, None) for word in sorted(glued)]
             + [(word, _REVIEW_TAKEN, None) for word in sorted(taken)],
             Path(filepath), text)
-        self._review_count = len(self.review_list)
-        if self._review_count:
-            logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         profile.identity_terms = sorted(set(profile.identity_terms or []) | set(
             self._scan_identity_terms(scanned, profile.whitelist, text)
         ))
@@ -5087,7 +5196,43 @@ class DocumentAnonymizer:
         if not result[0]:
             self.rejection_reason = _rejection_category(text, profile)
             logger.warning("Datei abgelehnt: %s", self.rejection_reason)
+        self.review_list = self._ranked(entries, text, result[2] if result[0] else None, profile)
+        self._review_count = len(self.review_list)
+        if self._review_count:
+            logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         return result
+
+    def _ranked(self, entries: List[ReviewEntry], text: str, output: Optional[Path],
+                profile: AnonymProfile) -> List[ReviewEntry]:
+        """Nachbarwörter ergänzen, "ist kein Name" abziehen, wahrscheinliche Namen zuerst. Sonst fällt nichts weg."""
+        ignored = {w.casefold() for w in profile.whitelist or []}
+        shared = {w.casefold() for w in _shared_words()}
+        neighbors: Dict[str, str] = {}
+        if output:
+            try:
+                segments = _located_segments(output) or [
+                    ("Text der Datei", self.extract_text_from_file_strict(str(output)))]
+                replacements = {word.casefold() for value in (profile.tarnname, *profile.mappings.get("names", {}).values())
+                                for word in re.findall(r"[^\W\d_]{2,}", value or "")}
+                neighbors = _neighbor_words(segments, replacements)
+            except Exception:  # die Liste darf eine gelungene Ausgabe nicht verhindern
+                logger.warning("Nachbarwörter konnten nicht geprüft werden")
+            listed = {token for entry in entries for token in entry.word.casefold().split()}
+            entries = entries + _review_entries(
+                [(word, _REVIEW_NEIGHBOR, None) for key, word in sorted(neighbors.items())
+                 if not set(key.split()) <= listed], output, "")
+        own = {part.casefold() for part in getattr(profile, "word_names", ())}
+        kept = []
+        for entry in entries:
+            key = entry.word.casefold()
+            registered = entry.reason == _REVIEW_PART_OF_NAME or bool(set(key.split()) & own)
+            if not registered and set(key.split()) <= ignored | shared and (
+                    set(key.split()) <= ignored or not _has_title_or_first_name(entry.word, text)):
+                continue
+            entry.likely = not (entry.reason == _REVIEW_DETECTED and key not in neighbors
+                                and _is_probably_a_word(entry.word, text))
+            kept.append(entry)
+        return sorted(kept, key=lambda entry: not entry.likely)
 
     def _apply_profile_to_file(self, filepath: str, profile: AnonymProfile) -> tuple[bool, int]:
         """Apply existing mappings only; inverse profiles must never be enriched."""
@@ -5295,7 +5440,7 @@ class DocumentAnonymizer:
                     result.anonymized_files += 1
                     result.replacements_total += count
                     short = self._short_names(str(relative.with_suffix("")), profile)
-                    entries = self.review_list + short
+                    entries = sorted(self.review_list + short, key=lambda entry: not entry.likely)
                     if entries:
                         result.review_names[f"file-{index}"] = len(entries)
                         result.review_list[f"file-{index}"] = entries
@@ -6183,6 +6328,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
 
+    words_parser = subparsers.add_parser(
+        "not-a-name", help="Wörter der Prüfliste für alle Akten als \"kein Name\" merken")
+    words_parser.add_argument("words", nargs="+")
+
     deanonymize_parser = subparsers.add_parser("deanonymize", help="Ordner lokal wiederherstellen")
     deanonymize_parser.add_argument("source")
     deanonymize_parser.add_argument("key")
@@ -6197,6 +6346,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(**({"errors": "backslashreplace"} if stream.isatty() else {"encoding": "utf-8"}))
+
+    if args.command == "not-a-name":
+        accepted = mark_not_a_name(args.words)
+        print(f"Gemerkt: {len(accepted)} von {len(args.words)} (Anreden und Vornamen werden nicht angenommen)")
+        return 0 if len(accepted) == len(args.words) else 1
 
     if args.command in ("self-test", "test"):
         print("[TEST] Erstelle Testprofil...")
@@ -6258,7 +6412,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.review_list:
             for name, entries in result.review_list.items():
                 for entry in entries:
-                    print(f"  {result.sources[name]} | {entry.location} | {entry.word} ({entry.count}x) | {entry.reason} "
+                    stage = "wahrscheinlich Name" if entry.likely else "vermutlich Wort"
+                    print(f"  {stage} | {result.sources[name]} | {entry.location} | {entry.word} ({entry.count}x) | {entry.reason} "
                           f"| {entry.context}")
         return 0 if not result.errors else 1
 

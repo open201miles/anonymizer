@@ -28,6 +28,7 @@ from .core import (
     AnonymProfile,
     AnonymResult,
     ReviewEntry,
+    mark_not_a_name,
     ProgressInfo,
 
     # Schlüssel-Funktionen
@@ -68,6 +69,7 @@ __all__ = [
     "AnonymProfile",
     "AnonymResult",
     "ReviewEntry",
+    "mark_not_a_name",
     "ProgressInfo",
     "create_family_profile",
     # Schlüssel
