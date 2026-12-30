@@ -6,6 +6,13 @@ import pytest
 from anonymizer_modul import core
 
 
+@pytest.fixture(autouse=True)
+def fixed_pseudonyms(monkeypatch):
+    """Ausgeloste Decknamen machten den Lauf zufällig („Tarnberger“ enthält „Berg“)."""
+    names = iter(["Alva Quendel", "Borro Zwirn", "Cilli Dornau"])
+    monkeypatch.setattr(core, "_generate_tarnname", lambda *args, **options: next(names))
+
+
 def run(tmp_path, line, other="Ottilie Koch"):
     path = tmp_path / "a.txt"
     path.write_text(line, encoding="utf-8")
