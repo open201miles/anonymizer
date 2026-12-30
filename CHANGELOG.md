@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Weitere Personen mit einem Nachnamen, der auch ein Wort ist: Steht der eingetragene Vorname direkt daneben
+  („KOCH, Ottilie“), wird der Nachname ersetzt. Ohne Vornamen daneben bleibt er auf der Prüfliste.
 - Ein erkannter Treffer über zwei Zeilen ohne namensfähigen Teil („die / Mutter“) führt nicht mehr zur Ablehnung der
   ganzen Datei.
 - DOCX: Ein eingetragener Name, der Teil eines Worts ist („Bergwerk“ beim Namen Berg), führt nicht mehr zur Ablehnung der Datei, wenn Word das Wort auf mehrere Läufe verteilt. Die Rest-Prüfung liest den Text jetzt je Absatz am Stück, Attribute weiter einzeln.
