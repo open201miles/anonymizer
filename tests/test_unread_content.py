@@ -2,10 +2,12 @@
 
 import types
 import zipfile
+import re
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -433,3 +435,71 @@ def test_a_refused_file_has_a_reason_without_the_name(tmp_path: Path):
 
     result = service().anonymize_folder(str(folder), profile_, PHRASE, output_folder=str(tmp_path / "out"))
     assert any("gewöhnliches Wort" in error for error in result.errors), result.errors
+
+def greedy_model(monkeypatch):
+    """Namensmodell, das wie das echte ueber Zeilen, Zellen und Spalten hinweg liest."""
+    span = re.compile(r"Ottilie Kranewitter(?:\s+(?:Logop\u00e4die|Quirin Moosgruber))?|Ottilie\s+Kranewitter")
+
+    def model(text):
+        ents = [SimpleNamespace(label_="PER", text=m.group(0), start_char=m.start(), end_char=m.end())
+                for m in span.finditer(text)]
+        return SimpleNamespace(ents=ents)
+
+    model.max_length = 10**6
+    monkeypatch.setattr(core, "SPACY_AVAILABLE", True)
+    monkeypatch.setattr(core, "NER_MODELS", ("fake",))
+    monkeypatch.setattr(core, "_get_spacy_model", lambda name: model)
+    monkeypatch.setattr(core, "_spacy_model_cache", {})
+
+
+def _mail_with(tmp_path: Path, markup: str):
+    """Markup danach und die gelernten Namen; eine zweite Datei der Akte darf das Wort nicht verlieren."""
+    message = mail()
+    message.add_alternative(markup + "\n", subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+    anonymizer, person = service(), profile()
+    assert anonymizer.anonymize_file(str(path), person)[0]
+    second = tmp_path / "zweite.txt"
+    second.write_text("Die Logop\u00e4die findet dienstags statt.", encoding="utf-8")
+    assert anonymizer.anonymize_file(str(second), person)[0]
+    assert second.read_text(encoding="utf-8") == "Die Logop\u00e4die findet dienstags statt."
+    return _texts(path)[1], " ".join(person.mappings["names"])
+
+
+@pytest.mark.parametrize("markup", [
+    "<ul><li>{n}</li><li>{w}</li></ul>", "<table><tr><td>{n}</td><td>{w}</td></tr></table>",
+    "<p>{n}</p><p>{w}</p>", "<div>{n}</div><div>{w}</div>", "<p>{n}<br>{w}</p>"])
+def test_the_word_after_a_name_stays(tmp_path: Path, monkeypatch, markup):
+    greedy_model(monkeypatch)
+    out, learned = _mail_with(tmp_path, markup.format(n="Ottilie Kranewitter", w="Logop\u00e4die"))
+    assert "Kranewitter" not in out and "Logop\u00e4die" in out, out
+    assert "Logop" not in learned, learned
+
+
+def test_a_name_split_by_inline_tags_is_refused_not_leaked(tmp_path: Path, monkeypatch):
+    greedy_model(monkeypatch)
+    message = mail()
+    message.add_alternative("<p><b>Ottilie</b> <i>Kranewitter</i> kam.</p>\n", subtype="html")
+    path = tmp_path / "post.eml"
+    path.write_bytes(message.as_bytes())
+    assert not service().anonymize_file(str(path), profile())[0]
+
+
+@pytest.mark.parametrize("candidate, learned", [
+    ("Ottilie Kranewitter\nLogop\u00e4die", "Ottilie Kranewitter"),
+    ("Frau Kranewitter  Ergotherapie", "Frau Kranewitter"),
+    ("Ottilie Kranewitter Logop\u00e4die", "Ottilie Kranewitter"),
+    ("Kranewitter\nFeinmotorik", "Kranewitter"),
+    ("Ottilie Kranewitter\nKiplagat", "Ottilie Kranewitter\nKiplagat"),
+    ("Ottilie von\nKranewitter", "Ottilie von\nKranewitter"),
+    ("Ottilie Amara  Kranewitter", "Ottilie Amara  Kranewitter"),
+    # Familiennamen, die zugleich gewoehnliche Woerter sind: zwei Vornamen oder doppeltes Leerzeichen
+    ("Ottilie Brunhild Freitag", "Ottilie Brunhild Freitag"),
+    ("Frau Anna Maria Gut", "Frau Anna Maria Gut"),
+    ("Ottilie  Freitag", "Ottilie  Freitag"),
+    ("Ottilie  Ziel", "Ottilie  Ziel"),
+])
+def test_only_report_words_are_cut_from_a_match(candidate, learned):
+    """Ein unbekanntes Wort neben dem Namen bleibt am Treffer: Es koennte selbst ein Name sein."""
+    assert core._without_report_words(candidate) == learned

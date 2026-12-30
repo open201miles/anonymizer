@@ -1862,6 +1862,32 @@ def ner_ready() -> Tuple[bool, str]:
     return True, ""
 
 
+# Eindeutige Fachwoerter aus Foerderberichten. Nichts aufnehmen, was ein Familienname sein kann (auch keine
+# Wochentage, Monate oder Alltagswoerter wie "Gut", "Ziel", "Bericht"): Der Name bliebe unbemerkt stehen.
+_REPORT_WORDS = frozenset("""
+anamnese diagnostik einzelförderung elterngespräch entwicklungsbericht ergotherapie feinmotorik förderziel förderziele
+frühförderung grobmotorik heilpädagogik hilfeplan logopädie physiotherapie sprachverständnis
+""".split())
+
+
+def _without_report_words(candidate: str) -> str:
+    """Schneidet Berichtswoerter von den Raendern eines Treffers ("Ottilie Kranewitter  Logopaedie").
+
+    Alles andere bleibt: Zu viel Ersetztes holt der Ruecktausch zurueck, ein stehen gebliebener Name bleibt
+    unbemerkt. Steht nur ein Wort daneben und nur ein Leerzeichen dazwischen, bleibt es ebenfalls am Treffer.
+    """
+    tokens = re.split(r"(\s+)", candidate.strip())
+    names = [i for i in range(0, len(tokens), 2)
+             if tokens[i].strip(".,;:!?()[]{}\"'-").lower() not in _REPORT_WORDS]
+    if not names:
+        return candidate.strip()
+    first, last = names[0], names[-1]
+    apart = all(len(gap) > 1 or gap != " " for gap in (tokens[first - 1:first] + tokens[last + 1:last + 2]))
+    if first == last and not apart:
+        return candidate.strip()
+    return "".join(tokens[first:last + 1])
+
+
 def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
                             fail_on_ambiguous: bool = False, rejected: Optional[set] = None) -> List[str]:
     """
@@ -1907,7 +1933,7 @@ def detect_person_names_ner(text: str, whitelist: Optional[List[str]] = None, *,
             for ent in doc.ents:
                 if ent.label_ not in _NER_PERSON_LABELS:
                     continue
-                name = ent.text.strip()
+                name = _without_report_words(ent.text)
                 if not name or any(ch.isdigit() for ch in name):
                     continue
                 if name.lower() in wl_lower or any(
@@ -3528,7 +3554,7 @@ class DocumentAnonymizer:
         # Personennamen in Tabellenzeilen (z.B. Teilnehmerlisten in Gruppenprotokollen)
         table_names = TABLE_ROW_NAME_PATTERN.findall(text)
         for name in table_names:
-            cleaned = name.strip()
+            cleaned = _without_report_words(name)
             if cleaned and cleaned not in found["table_row_names"]:
                 if not any(pattern.fullmatch(cleaned) for pattern in _whitelist_patterns(allowed)):
                     found["table_row_names"].append(cleaned)
