@@ -3,8 +3,6 @@
 ## [Unreleased]
 
 ### Behoben
-- Wendungen aus lauter Berichts- und Verwandtschaftswörtern („Laut Sohn“, „Kontakt“) werden nicht mehr als Name
-  der Akte gelernt. Sie stehen auf der Prüfliste. Mit Anrede, Vorname oder aus einem Namensfeld gelten sie weiter.
 - Prüfliste: Reste wie „und andere“ sind keine eigenen Einträge mehr, führende Striche und Satzzeichen fallen weg.
 - Windows: Das Merken von „ist kein Name“ wartet, wenn die Datei gerade gelesen wird, und räumt liegengebliebene
   Zwischendateien weg.

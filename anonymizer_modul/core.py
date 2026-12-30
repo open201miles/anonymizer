@@ -3276,13 +3276,6 @@ def _first_names() -> set:
     return DEUTSCHE_VORNAMEN_M | DEUTSCHE_VORNAMEN_W
 
 
-def _is_ordinary_phrase(name: str, text: str) -> bool:
-    """Lauter Wörter aus dem Verzeichnis, ohne Anrede oder Vorname: eine Wendung ("Laut Sohn"), kein Name."""
-    vocabulary = _NER_LEADING_ROLE_NOUNS | _NER_COMMON_WORDS | _REPORT_WORDS | _RANK_WORDS | _CALENDAR_WORDS
-    return (all(word.strip(".,;:").casefold() in vocabulary for word in name.split())
-            and not _has_title_or_first_name(name, text))
-
-
 def _neighbor_words(segments, replacements: set) -> Dict[str, str]:
     """Großgeschriebene Wörter, die direkt neben einem Ersatzwert, Vornamen oder (dahinter) einer Anrede stehen
     bleiben: {casefold: Wort}. Direkt heißt: nur Leerzeichen oder Bindestrich, vor dem Namen auch ein Komma
@@ -4830,7 +4823,6 @@ class DocumentAnonymizer:
         used_values = {value for category in mappings.values() for value in category.values()}
         candidates = [*scanned_data.get("table_row_names", []), *scanned_data.get("ner_person_names", [])]
         candidates += [name.upper() for name in candidates if not source_text or name.upper() in source_text]
-        from_table = {name.casefold() for name in scanned_data.get("table_row_names", [])}
         for candidate in candidates:
             if not candidate:
                 continue
@@ -4854,10 +4846,6 @@ class DocumentAnonymizer:
                     or _is_common_german_word(name, source_text)
                     or name in existing_keys
                     or any(pattern.fullmatch(name.strip()) for pattern in allowed_name_patterns)):
-                continue
-            # Eine Wendung aus dem Modell wird nicht gelernt, nur gemeldet; ein Namensfeld einer Tabelle zählt immer.
-            if candidate.casefold() not in from_table and _is_ordinary_phrase(name, source_text):
-                scanned_data.setdefault("ner_review_only", []).append(name)
                 continue
             pieces = [name]
             words = [w for w in re.split(r"[\s\u241e]+", name) if w]  # auch am Zellentrenner
