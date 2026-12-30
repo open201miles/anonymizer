@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Behoben
+- Ordner-Rücktausch: Dateinamen kommen Zeichen für Zeichen zurück. Die Zuordnung liegt nur im verschlüsselten Schlüssel; umbenannte oder neue Dateien werden gemeldet. Mitten in einem Wort werden nur noch eingetragene Namen ersetzt, erkannte werden zum Prüfen gezählt.
 - Ein eingetragener Name im Datei- oder Ordnernamen bleibt nicht mehr stehen: „_“, „-“, „.“, Ziffern und der Wechsel von klein zu groß gelten als Wortgrenze, Groß-/Kleinschreibung ist egal, Umlaute zählen auch als ae/oe/ue/ss und ohne Punkte (Muller). Eingetragene Namen ab fünf Buchstaben werden auch mitten im Wort ersetzt, kürzere dort zum Prüfen gezählt. `anonymize_file_with_output` benennt die Ausgabe um, `anonymize_file` lehnt ab (bisher: je nach Schreibweise Ablehnung oder stiller Erfolg).
 - Adressen an `amt.`-, `jugendamt.`- und `firma.`-Domains werden ersetzt, wenn vor dem `@` ein eingetragener Name oder ein Teil davon steht. Funktionsadressen wie `info@` oder `poststelle@` bleiben, auch wenn ein Nachname darin steckt.
 - Überschneiden sich zwei Namenstreffer (z. B. „Ottilie Maria“ und „Maria Freitag“), wird der ganze Bereich ersetzt; vorher blieb ein Rest ohne Meldung stehen.

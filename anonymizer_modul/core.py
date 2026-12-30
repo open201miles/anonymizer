@@ -131,6 +131,8 @@ class AnonymProfile:
     word_names: List[str] = field(default_factory=list)  # wortgleiche Teilnamen, nur als Name ersetzen
     skipped_officials: int = 0  # von der Titel-Ausnahme uebersprungene Eintraege; nur beim Anlegen gesetzt
     identity_terms: List[str] = field(default_factory=list)
+    # Ordnerlauf: neuer -> alter relativer Pfad. Enthält Klarnamen, steht deshalb nur im verschlüsselten Schlüssel.
+    restore_paths: Dict[str, str] = field(default_factory=dict)
 
     def validate_reverse_mapping(self) -> None:
         """Check this snapshot without changing it or exposing its values.
@@ -2214,6 +2216,13 @@ _UNVERIFIED_PACKAGE_PREFIXES = (
 _TRUSTED_MEDIA_PREFIXES = ("word/media/", "xl/media/")
 
 
+def _stays_inside(root: Path, relative: str) -> bool:
+    """Ein gespeicherter relativer Pfad darf den Zielordner nicht verlassen."""
+    parts = relative.split("/")
+    return (all(part not in ("", ".", "..") for part in parts)
+            and _is_relative_to((root / relative).resolve(), root.resolve()))
+
+
 def _is_relative_to(path: Path, parent: Path) -> bool:
     try:
         path.relative_to(parent)
@@ -2537,8 +2546,9 @@ def _replace_names_in_filename(name: str, profile: AnonymProfile, *, anywhere: b
                                short_hits: Optional[set] = None) -> str:
     """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss.
 
-    Mit anywhere zählen Namen ab fünf Buchstaben auch mitten in einem Wort ("aktekranewitter"). Kürzere, die nur
-    mitten in einem Wort stecken, bleiben stehen und landen in short_hits.
+    Mit anywhere zählen eingetragene Namen ab fünf Buchstaben auch mitten in einem Wort ("aktekranewitter").
+    Kürzere und nur erkannte Namen (Platzhalter), die nur mitten in einem Wort stecken, bleiben stehen und landen in
+    short_hits.
     """
     def spelling(word: str) -> str:
         pattern = re.escape(word.lower())
@@ -2550,15 +2560,16 @@ def _replace_names_in_filename(name: str, profile: AnonymProfile, *, anywhere: b
     forms: Dict[str, str] = {}
     long_forms, short_forms = set(), set()
     for old, new in profile.mappings.get("names", {}).items():
+        entered = not re.fullmatch(r"\[[A-Z_]+_\d+_ANON\]", new)
         words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", old))
         parts = [word for word in words if len(word) >= 3 and word.lower() not in _NOT_A_NAME_PART]
         if words:
             form = r"[\W\d_]*".join(map(spelling, words))
             forms[form] = new
-            (long_forms if len("".join(words)) >= 5 else short_forms).add(form)
+            (long_forms if entered and len("".join(words)) >= 5 else short_forms).add(form)
         for part in parts if len(words) > 1 else []:
             forms.setdefault(spelling(part), new)
-            (long_forms if len(part) >= 5 else short_forms).add(spelling(part))
+            (long_forms if entered and len(part) >= 5 else short_forms).add(spelling(part))
 
     name = unicodedata.normalize("NFC", name)
     held: List[str] = []
@@ -2723,6 +2734,7 @@ def encrypt_key_file(profile: AnonymProfile, output_path: str, password: str) ->
         "mappings": profile.mappings,
         "created": profile.created or datetime.now().isoformat(),
         "word_names": profile.word_names,
+        "restore_paths": profile.restore_paths,
         "whitelist": profile.whitelist or []
     }
     plaintext = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
@@ -2818,6 +2830,7 @@ def decrypt_key_file(key_path: str, password: str) -> AnonymProfile:
         version=data.get("version", 1),
         whitelist=data.get("whitelist", []),
         word_names=data.get("word_names", []),
+        restore_paths=data.get("restore_paths", {}),
     )
 
 
@@ -4594,6 +4607,7 @@ class DocumentAnonymizer:
             staging = Path(staging_dir).resolve() / "publish"
             staging.mkdir()
             claimed: Dict[str, str] = {}
+            restore_paths: Dict[str, str] = {}
             for index, filepath in enumerate(files, start=1):
                 self._progress.current_file = f"file-{index}"
                 self._progress.processed_files += 1
@@ -4617,7 +4631,11 @@ class DocumentAnonymizer:
                     success, count, output = self.anonymize_file_with_output(str(raw), profile)
                     if not success or output is None:
                         raise ValueError("no verified output")
-                    shutil.move(str(output), converted_output_name(staged) if output != raw else staged)
+                    target = converted_output_name(staged) if output != raw else staged
+                    shutil.move(str(output), target)
+                    original = converted_output_name(filepath) if output != raw else filepath
+                    restore_paths[unicodedata.normalize("NFC", target.relative_to(staging).as_posix())] = (
+                        original.relative_to(source_root).as_posix())
                     result.anonymized_files += 1
                     result.replacements_total += count
                     review = self._review_count + self._report_short_names(str(relative.with_suffix("")), profile)
@@ -4639,6 +4657,9 @@ class DocumentAnonymizer:
                 self._progress.status = "error"
                 return result
 
+            for new, old in restore_paths.items():
+                # Zwei Läufe mit demselben neuen Namen für Verschiedenes: nicht raten ("" = unbekannt).
+                profile.restore_paths[new] = old if profile.restore_paths.get(new, old) == old else ""
             encrypt_key_file(profile, str(get_key_path(profile.client_id)), password)
             profil_info = {
                 "client_id": profile.client_id,
@@ -5353,7 +5374,14 @@ class DocumentDeanonymizer:
             for index, filepath in enumerate(files, start=1):
                 result.processed_files += 1
                 try:
-                    rel = _anonymize_relative_path(filepath.relative_to(source_root), reverse_profile)
+                    current = filepath.relative_to(source_root)
+                    old = profile.restore_paths.get(unicodedata.normalize("NFC", current.as_posix()))
+                    if old and _stays_inside(staging, old):
+                        rel = Path(old)
+                    else:
+                        rel = _anonymize_relative_path(current, reverse_profile)
+                        if profile.restore_paths:  # umbenannt oder neu dazugekommen
+                            result.review_names[f"file-{index}"] = 1
                     if rel in seen:
                         raise ValueError("restored path collision")
                     seen.add(rel)
@@ -5502,6 +5530,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"Verarbeitet: {result.processed_files}; "
             f"wiederhergestellt: {result.anonymized_files}; Fehler: {len(result.errors)}"
         )
+        if result.review_names:
+            print(f"Dateinamen zum Prüfen (nicht in der Zuordnung): {len(result.review_names)}")
         return 0 if not result.errors else 1
 
     return 2
