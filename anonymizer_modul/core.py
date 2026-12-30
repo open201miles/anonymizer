@@ -924,7 +924,12 @@ def _spelling_variants(term: str) -> List[str]:
     return sorted(out)
 
 
-def _replace_word_boundary(text: str, old: str, new: str, hold=str) -> Tuple[str, int]:
+# Zeilenende, Tabulator oder Trennzeichen zwischen Zellen, samt Leerraum darum
+_LINE_OR_CELL = r"[^\S\n\r\t]*[\n\r\t\u241e]\s*"
+
+
+def _replace_word_boundary(text: str, old: str, new: str, hold=str,
+                           keys: frozenset = frozenset()) -> Tuple[str, int]:
     """
     Ersetzt `old` in `text` NUR an Wortgrenzen (nicht als blinder Teilstring).
 
@@ -957,8 +962,14 @@ def _replace_word_boundary(text: str, old: str, new: str, hold=str) -> Tuple[str
             return match.group(0)
         if any(start <= match.start() and match.end() <= end for start, end in email_spans):
             return match.group(0)
-        count += 1
         *gaps, sfx = match.groups(default="")
+        # Ein einzelner Platzhalter würde den Zeilenumbruch schlucken. Haben alle Teile einen eigenen Eintrag,
+        # ersetzen die ihn; sonst bleibt es beim Ganzen, damit nichts stehen bleibt.
+        if new.startswith("[PERSON_") and any(re.search(_LINE_OR_CELL, gap) for gap in gaps):
+            parts = [p for p in old.split() if p.casefold().strip(".") not in _PERSON_TITLES]
+            if parts and parts != [str(old)] and all(p in keys for p in parts):
+                return match.group(0)
+        count += 1
         gap = iter(gaps)
         value = re.sub(" ", lambda _space: next(gap, " "), new)
         if sfx == "s" and new[-1:].lower() in ("s", "ß", "x", "z") and not new.lower().startswith("tarn"):
@@ -3795,7 +3806,9 @@ def _replace_each_once(text: str, sorted_replacements: List[Tuple[str, str]], re
 
 
 def _apply_replacements(text: str, sorted_replacements: List[Tuple[str, str]]) -> Tuple[str, int]:
-    return _replace_each_once(text, sorted_replacements, _replace_word_boundary)
+    keys = frozenset(str(old) for old, _new in sorted_replacements)
+    return _replace_each_once(text, sorted_replacements,
+                              lambda value, old, new, hold: _replace_word_boundary(value, old, new, hold, keys))
 
 
 def _replace_in_filename(name: str, sorted_replacements: List[Tuple[str, str]]) -> Tuple[str, int]:
@@ -4484,14 +4497,25 @@ class DocumentAnonymizer:
                     or name in existing_keys
                     or any(pattern.fullmatch(name.strip()) for pattern in allowed_name_patterns)):
                 continue
-            index = 1
-            placeholder = f"[PERSON_{index:03d}_ANON]"
-            while placeholder in used_values:
-                index += 1
+            # Die Teile werden nicht noch einmal gefiltert, sonst bliebe ein Teil des Treffers neu stehen.
+            pieces = [p for p in re.split(_LINE_OR_CELL, name) if p]
+            words = name.split()
+            spread = r"\s+".join(map(re.escape, words))
+            if len(words) > 1 and any(re.search(_LINE_OR_CELL, m.group()) for m in re.finditer(spread, source_text)):
+                pieces += [name] + words if len(pieces) == 1 else words  # "Frau Quittenhain", über zwei Zeilen
+            pieces = [p for p in dict.fromkeys(pieces)
+                      if p.casefold().strip(".:") not in _PERSON_TITLES | {"vorname", "nachname", "name"}]
+            for piece in pieces:
+                if piece in names or piece in existing_keys:
+                    continue
+                index = 1
                 placeholder = f"[PERSON_{index:03d}_ANON]"
-            names[name] = placeholder
-            used_values.add(placeholder)
-            existing_keys.add(name)
+                while placeholder in used_values:
+                    index += 1
+                    placeholder = f"[PERSON_{index:03d}_ANON]"
+                names[piece] = placeholder
+                used_values.add(placeholder)
+                existing_keys.add(piece)
 
         for phone in scanned_data.get("phones", []):
             if phone and phone not in existing_keys:
@@ -5074,6 +5098,12 @@ class DocumentAnonymizer:
         glued = _leftover_words(text, self._sorted_replacements(profile), profile,
                                 [*scanned["ner_person_names"], *scanned["table_row_names"]])
         glued -= {word.casefold() for word in left | detected}
+        # "JanKranewitter": der Name wird ersetzt, "Jan" bleibt. Das ganze Wort kommt auf die Liste.
+        parts = {part.casefold() for name in profile.mappings.get("names", {}) for part in name.split()}
+        for token in set(re.findall(r"[^\W\d_]+", text)):
+            pieces = re.split(_CAMEL, token)
+            if len(pieces) > 1 and 0 < sum(p.casefold() in parts for p in pieces) < len(pieces):
+                glued.add(token)
         # Steht ein Ersatzname schon vorher im Text, kann der Rücktausch ihn nicht vom eigenen unterscheiden
         taken = {new for new in profile.mappings.get("names", {}).values() if len(new) >= 5 and new in text}
         self.review_list = _review_entries(
