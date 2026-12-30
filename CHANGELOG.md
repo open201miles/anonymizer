@@ -4,6 +4,7 @@
 
 ### Behoben
 - Namen in Attributen von DOCX/XLSX (Alternativtext, QuickInfo, Titel von Inhaltssteuerelementen, Textmarken, Blattnamen, definierte Namen) blieben stehen. Jetzt werden sie ersetzt, Verweise auf Bezeichner gehen mit, und steht danach noch ein Name irgendwo im Paket, scheitert die Datei.
+- Ordner-Rücktausch: `.xlsx` wird zurückgesetzt statt still zu fehlen; jede nicht übernommene Datei steht in `AnonymResult.errors` und zählt in `skipped_files`.
 - DOCX/XLSX mit Bildern (Logo, Briefkopf) werden nicht mehr abgelehnt: PNG, JPEG, GIF, BMP, SVG, EMF, WMF und TIFF werden durch eine leere Fläche ersetzt, die Bildbeschreibungen und die QuickInfo von Links auf Bildern geleert und die Anzahl in `AnonymResult.removed_images` gemeldet. Beim Zurücksetzen bleiben Bilder stehen. Bilder aus einem vertrauenswürdigen Template bleiben wie bisher.
 - Jede Ablehnung nennt in `rejection_reason` einen Grund in einem Satz, auch bei eingebetteter Datei, Makro, nicht entfernbarem Bildformat, unbekanntem Dateiformat oder unlesbarer Datei.
 - `_inline_picture_reason()`: Hinweis „eingebettetes Bild“ für Mails auf Wegen, die nur den Text lesen.
