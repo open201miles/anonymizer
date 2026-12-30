@@ -1906,6 +1906,28 @@ def _from_flowing_reading(name: str, text: str) -> str:
     return " ".join(_without_report_words(source.group(0)).split())
 
 
+def _joined_overlaps(names: List[str], text: str) -> List[str]:
+    """Bereiche, in denen sich Treffer ueberschneiden ("Ottilie Maria" und "Maria Freitag"), als ein Name.
+
+    Sonst wird der laengere ersetzt, der zweite passt danach nicht mehr und sein Rest bleibt stehen. Nur
+    echte Ueberschneidung: Zwei Personen nebeneinander haben kein gemeinsames Zeichen und bleiben zwei.
+    """
+    spans = sorted(match.span() for name in dict.fromkeys(names)
+                   for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text))
+    joined: List[str] = []
+    start = end = 0
+    members: set = set()
+    for left, right in [*spans, (len(text) + 1, len(text) + 1)]:
+        if left < end:
+            end = max(end, right)
+        else:
+            if members and text[start:end] not in members:
+                _append_unique(joined, text[start:end])
+            start, end, members = left, right, set()
+        members.add(text[left:right])
+    return joined
+
+
 # Zwischen zwei Woertern steht ein Tag (Formatierung, Zelle) oder ein Spaltenabstand
 _SPLIT_GAP = r"(?:[ \t\u00a0]*(?:<[^>\n]*>[ \t\u00a0]*)+|\t|[ \u00a0]{2,})"
 
@@ -3720,6 +3742,7 @@ class DocumentAnonymizer:
             confirmed = _confirmed_names(ner_names, search_text)
             rejected.update(set(ner_names) - set(confirmed))
             ner_names = confirmed
+        ner_names += _joined_overlaps([*ner_names, *found["table_row_names"]], text)
         found["ner_person_names"] = ner_names
         rejected.update(_split_off_surnames(ner_names, text))
         rejected.update(_name_suspects(text, [*ner_names, *(known_names or [])]))
@@ -3732,6 +3755,15 @@ class DocumentAnonymizer:
                     "sensitive_lines", "domains", "ocr_emails", "phones"):
             for value in contextual.get(key, []):
                 _append_unique(found[key], value)
+
+        # Ein Treffer, an dem Markup haengt ("Anna Schule</li"), faellt unten weg: Sein Textanfang muss zum Pruefen
+        # bleiben, wenn darin ein Wort steht, das kein brauchbarer Treffer ersetzt.
+        usable = [name for name in [*found["ner_person_names"], *found["table_row_names"]] if "<" not in name]
+        covered = {word for name in usable for word in name.split()}
+        for value in [*found["ner_person_names"], *found["ner_review_only"]]:
+            head = value.split("<")[0].strip()
+            if head != value and set(head.split()) - covered:
+                _append_unique(found["ner_review_only"], head)
 
         for key in ("table_row_names", "ner_person_names", "ner_review_only", "institutions"):
             # HTML-Teile werden mit Markup gescannt; der sichtbare Text folgt ohne Tags noch einmal.
