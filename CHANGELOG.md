@@ -28,6 +28,7 @@
 - Rückübersetzung: Teilen sich Namensformen einen Tarnnamen, kommt die vollständigste zurück.
 
 ### Neu
+- Stellen zum Nachsehen als Liste, nicht nur als Zahl: Wort, Zusammenhang, Fundstelle, Grund und Anzahl in `AnonymResult.review_list` und `DocumentAnonymizer.review_list`, auf Wunsch mit `anonymize --review-list` ausgegeben. Sie enthält Klarnamen und wird nirgends gespeichert. Neu auf der Liste: Pfade in externen Verknüpfungen.
 - Für einbindende Anwendungen: optionaler Parameter `root` (Ordner der Akte) an `anonymize_file`, `anonymize_file_with_output` und `deanonymize_file`, `DocumentAnonymizer.clients_dir`, `core.ALLOW_SYNCED_KEY_READ`. Meldungen zu fehlendem Sprachmodell, kurzem Passwort und synchronisierten Ordnern sind deutsch und nennen den nächsten Schritt. iCloud Drive auf macOS zählt als synchronisierter Ordner.
 - `scan_text_for_sensitive_data(own_profile=...)`: Die Nachprüfung einer pseudonymisierten Ausgabe meldet die eigenen Ersatzwerte nicht mehr.
 - Die Wortlisten für Ersatznamen und Gattungswörter sind vollständig.

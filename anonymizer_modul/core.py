@@ -25,6 +25,7 @@ import stat
 import struct
 import tempfile
 import unicodedata
+import sys
 import zipfile
 from dataclasses import dataclass, field
 from functools import lru_cache, reduce
@@ -197,6 +198,16 @@ def _mapping_pattern(old: str) -> re.Pattern[str]:
 
 
 @dataclass
+class ReviewEntry:
+    """Eine Stelle, die jemand ansehen muss. Enthält Klarnamen: nie speichern oder protokollieren."""
+    word: str = field(repr=False)
+    context: str = field(repr=False)  # je etwa 30 Zeichen links und rechts
+    location: str  # "Absatz 3", "Seite 2", "Blatt X, Zelle B4", "Dateiname" ...
+    reason: str
+    count: int = 1
+
+
+@dataclass
 class AnonymResult:
     """Ergebnis einer Anonymisierung."""
     processed_files: int = 0
@@ -205,6 +216,9 @@ class AnonymResult:
     errors: List[str] = field(default_factory=list)
     replacements_total: int = 0
     review_names: Dict[str, int] = field(default_factory=dict)  # je Datei nur die Anzahl unsicherer Namen
+    # je Datei die Stellen zum Nachsehen (Klarnamen, deshalb nicht in repr)
+    review_list: Dict[str, List[ReviewEntry]] = field(default_factory=dict, repr=False)
+    sources: Dict[str, str] = field(default_factory=dict, repr=False)  # "file-N" -> Quellpfad, für die Anzeige
     unrestored: Dict[str, int] = field(default_factory=dict)  # Rücktausch: Blattnamen/Textmarken/Namen nicht gefunden
     removed_images: Dict[str, int] = field(default_factory=dict)  # je Datei: entfernte eingebettete Bilder
 
@@ -2942,6 +2956,110 @@ def _safe_file_name(name: str, profile: AnonymProfile) -> str:
     return name if safe == path.name else safe  # ohne Fund bleibt die Schreibweise der Platte
 
 
+_REVIEW_PART_OF_NAME = "Teil eines eingetragenen Namens, hier als gewöhnliches Wort gelesen"
+_REVIEW_DETECTED = "Erkannt, aber nicht sicher ein Name; nicht ersetzt"
+_REVIEW_FILE_NAME = "Kurzer Name mitten in einem Datei- oder Ordnernamen"
+_REVIEW_LINK = "Pfad in einer externen Verknüpfung"
+
+
+def _without_fallback(element, inside: str = ""):
+    """Alle Nachfahren ohne die Ersatzdarstellung (mc:Fallback); mit inside auch ohne verschachtelte solche Elemente."""
+    for child in element:
+        if child.tag.endswith("}Fallback") or (inside and child.tag.endswith(inside)):
+            continue
+        yield child
+        yield from _without_fallback(child, inside)
+
+
+def _located_segments(path: Path) -> List[Tuple[str, str]]:
+    """(Fundstelle, Text) einer Datei; leer, wenn das Format keine Fundstellen hergibt."""
+    suffix = path.suffix.lower()
+    segments: List[Tuple[str, str]] = []
+    try:
+        if suffix == ".docx":
+            labels = {"document": "", "header": "Kopfzeile, ", "footer": "Fußzeile, ",
+                      "footnotes": "Fußnote, ", "endnotes": "Endnote, "}
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    part = re.fullmatch(r"word/([a-z]+?)\d*\.xml", name)
+                    if not part or part.group(1) not in labels:
+                        continue
+                    root = ElementTree.fromstring(archive.read(name))
+                    paragraphs = (e for e in _without_fallback(root) if e.tag.endswith("}p"))
+                    for number, paragraph in enumerate(paragraphs, start=1):
+                        text = "".join(t.text or "" if t.tag.endswith("}t") else " "
+                                       for t in _without_fallback(paragraph, inside="}p")
+                                       if t.tag.endswith(("}t", "}br", "}tab")))
+                        segments.append((f"{labels[part.group(1)]}Absatz {number}", text))
+        elif suffix == ".xlsx":
+            book = _load_workbook(path)
+            for sheet in book.worksheets:
+                segments.append(("Blattname", sheet.title))
+                segments.extend((f"Blatt {sheet.title}, Zelle {cell.coordinate}", str(cell.value))
+                                for row in sheet.iter_rows() for cell in row if cell.value is not None)
+            book.close()
+        elif suffix == ".pdf":
+            with open(path, "rb") as handle:
+                segments = [(f"Seite {number}", page.extract_text() or "")
+                            for number, page in enumerate(PdfReader(handle).pages, start=1)]
+        elif suffix in (".txt", ".md"):
+            segments = [(f"Zeile {number}", line) for number, line in
+                        enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1)]
+    except Exception:  # die Liste fällt dann auf den ganzen Text zurück
+        return []
+    return segments
+
+
+def _review_entries(items, path: Path, text: str) -> List[ReviewEntry]:
+    """items: (Wort, Grund, Filter für Fundstellen oder None). Gleiche Wörter werden zusammengefasst."""
+    wanted: Dict[str, tuple] = {}
+    for word, reason, accept in items:
+        # "\u241e" trennt Werte aus dem Paket; derselbe Fund mit Umbruch oder doppeltem Leerzeichen zählt einmal
+        word = next((" ".join(piece.split()) for piece in word.split("\u241e") if piece.split()), "")
+        if word:
+            wanted.setdefault(word.casefold(), (word, reason, accept))
+    if not wanted:
+        return []
+    segments = _located_segments(path)
+    entries = []
+    for word, reason, accept in wanted.values():
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, word.split())) + r"(?!\w)",
+                             0 if accept else re.IGNORECASE)
+        entry = None
+        # Ohne Fundstelle (Attribut, Zeilenumbruch mitten im Namen) im ganzen Text suchen
+        for places in (segments, [("Text der Datei", text)]):
+            for location, segment in places:
+                for match in pattern.finditer(segment):
+                    if accept and not accept(match):
+                        continue
+                    if entry:
+                        entry.count += 1
+                    else:
+                        around = segment[max(0, match.start() - 30):match.end() + 30]
+                        entry = ReviewEntry(word, " ".join(around.replace("\u241e", " ").split()), location, reason)
+            if entry:
+                break
+        entries.append(entry or ReviewEntry(word, "", "Text der Datei", reason))
+    return entries
+
+
+def _external_paths(path: Path) -> List[ReviewEntry]:
+    """Verweise auf andere Dateien: Ihr Pfad kann Namen tragen, die niemand eingetragen hat."""
+    if path.suffix.lower() not in (".docx", ".xlsx"):
+        return []
+    found: Dict[str, int] = {}
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            if name.endswith(".rels"):
+                for elem in ElementTree.fromstring(archive.read(name)):
+                    target = elem.get("Target", "")
+                    if (elem.get("TargetMode") == "External"
+                            and not re.match(r"(?i)(https?|mailto|tel|ftp):", target)):
+                        found[unquote(target)] = found.get(unquote(target), 0) + 1
+    return [ReviewEntry(target, target, "Externe Verknüpfung", _REVIEW_LINK, number)
+            for target, number in found.items()]
+
+
 def _restore_unchanged_parts(original: bytes, path: Path) -> None:
     """python-docx schreibt jeden XML-Teil neu. Wo sich am Inhalt nichts geändert hat, kommen die alten Bytes zurück."""
     def same(before: bytes, after: bytes) -> bool:
@@ -4762,6 +4880,7 @@ class DocumentAnonymizer:
         """
         self._removed_images = 0
         self._renames: Dict[str, Dict[str, str]] = {}
+        self.review_list: List[ReviewEntry] = []  # Stellen zum Nachsehen der letzten Datei (Klarnamen)
         self.rejection_reason = ""  # Kategorie ohne Namen, warum die letzte Datei abgelehnt wurde
         source = Path(filepath)
         if source.suffix.lower() not in SUPPORTED_SUFFIXES:
@@ -4782,7 +4901,10 @@ class DocumentAnonymizer:
         result = self._on_copy(source, profile, self._anonymize_work_copy,
                                rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
         if result[0]:
-            self._review_count += self._report_short_names(source.stem, profile)
+            short = self._short_names(source.stem, profile)
+            links = _external_paths(result[2])
+            self.review_list += short + links
+            self._review_count = len(self.review_list)
             entry = dict(self._renames)
             if result[2].name != source.name:
                 entry["path"] = source.name
@@ -4794,12 +4916,14 @@ class DocumentAnonymizer:
         return result
 
     @staticmethod
-    def _report_short_names(name: str, profile: AnonymProfile) -> int:
+    def _short_names(name: str, profile: AnonymProfile) -> List[ReviewEntry]:
         hits: set = set()
         _replace_names_in_filename(name, profile, short_hits=hits)
         if hits:
             logger.warning("%d kurze Namen stecken noch in einem Datei- oder Ordnernamen; bitte prüfen.", len(hits))
-        return len(hits)
+        name = unicodedata.normalize("NFC", name)
+        found = (re.search(form, name, flags=re.IGNORECASE) for form in sorted(hits))
+        return [ReviewEntry(match.group(0), name, "Dateiname", _REVIEW_FILE_NAME) for match in found if match]
 
     @staticmethod
     def _on_copy(source: Path, profile: AnonymProfile, process, rename=None) -> Tuple[bool, int, Optional[Path]]:
@@ -4856,7 +4980,12 @@ class DocumentAnonymizer:
         )
         left = {word for word in profile.word_names
                 if any(not _names_a_person(m) for m in _term_pattern(word, ignore_case=False).finditer(text))}
-        self._review_count = len(left | set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {})))
+        detected = set(scanned["ner_review_only"]) - set(profile.mappings.get("names", {}))
+        self.review_list = _review_entries(
+            [(word, _REVIEW_PART_OF_NAME, lambda match: not _names_a_person(match)) for word in sorted(left)]
+            + [(word, _REVIEW_DETECTED, None) for word in sorted(detected)],
+            Path(filepath), text)
+        self._review_count = len(self.review_list)
         if self._review_count:
             logger.warning("%d unsichere Namen wurden nicht ersetzt; vorher mit scan_* ansehen.", self._review_count)
         self._add_scanned_mappings(profile.mappings, scanned, whitelist=profile.whitelist, source_text=text)
@@ -5075,9 +5204,12 @@ class DocumentAnonymizer:
                         "path": original.relative_to(source_root).as_posix(), **getattr(self, "_renames", {})}
                     result.anonymized_files += 1
                     result.replacements_total += count
-                    review = self._review_count + self._report_short_names(str(relative.with_suffix("")), profile)
-                    if review:
-                        result.review_names[f"file-{index}"] = review
+                    short = self._short_names(str(relative.with_suffix("")), profile)
+                    entries = self.review_list + short
+                    if entries:
+                        result.review_names[f"file-{index}"] = len(entries)
+                        result.review_list[f"file-{index}"] = entries
+                        result.sources[f"file-{index}"] = relative.as_posix()
                     if self._removed_images:
                         result.removed_images[f"file-{index}"] = self._removed_images
                 except ArtifactCleanupError:
@@ -5934,6 +6066,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     anonymize_parser.add_argument("source")
     anonymize_parser.add_argument("output")
     anonymize_parser.add_argument(
+        "--review-list", action="store_true",
+        help="Stellen zum Nachsehen ausgeben (enthält Klarnamen, nur für den eigenen Bildschirm)",
+    )
+    anonymize_parser.add_argument(
         "--allow-reduced-ner", action="store_true",
         help="bewusst ohne vollständige NER-Abdeckung arbeiten",
     )
@@ -5956,6 +6092,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    # Umgeleitet schreibt Windows sonst cp1252 und bricht bei Namen mit "ł" ab
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(**({"errors": "backslashreplace"} if stream.isatty() else {"encoding": "utf-8"}))
 
     if args.command in ("self-test", "test"):
         print("[TEST] Erstelle Testprofil...")
@@ -6011,6 +6151,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"Verarbeitet: {result.processed_files}; "
             f"veröffentlicht: {result.anonymized_files}; Fehler: {len(result.errors)}"
         )
+        if result.review_names:
+            print(f"Stellen zum Nachsehen: {sum(result.review_names.values())} "
+                  f"in {len(result.review_names)} Dateien")
+        if args.review_list:
+            for name, entries in result.review_list.items():
+                for entry in entries:
+                    print(f"  {result.sources[name]} | {entry.location} | {entry.word} ({entry.count}x) | {entry.reason} "
+                          f"| {entry.context}")
         return 0 if not result.errors else 1
 
     if args.command == "deanonymize":

@@ -224,6 +224,7 @@ sequenceDiagram
 - Pictures in DOCX/XLSX (PNG, JPEG, GIF, BMP, SVG, EMF, WMF, TIFF, e.g. a logo or letterhead) are replaced by an empty area and their descriptions cleared, because nobody reads a name on a picture; the count is reported. A trusted reference template (`trusted_template_path`) keeps pictures whose SHA-256 matches the template byte for byte. Embedded files, ActiveX, macros and other media formats (HD Photo, video, audio) refuse the file, and `rejection_reason` says why.
 - PDFs are written as text; the original layout cannot be restored from it.
 - Restoring takes file names, sheet names, bookmarks and defined names from the mapping in the encrypted key; what can no longer be found is reported. After anonymizing single files the host must save the key again (`profile.key_unsaved`). Do not use a key written by this version with an older one: it ignores the mapping without saying so.
+- What still needs a look is listed in `AnonymResult.review_list` (word, context, place, reason, count); `anonymize --review-list` prints it. The list contains real names: show it locally, never store it next to the output or log it.
 
 ---
 
