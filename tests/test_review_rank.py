@@ -1,4 +1,5 @@
 """Rangfolge der Prüfliste und "ist kein Name". Nur erfundene Angaben."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -136,3 +137,28 @@ def test_a_marked_word_is_still_replaced_after_a_title(tmp_path: Path, monkeypat
     review(tmp_path / "a.txt", "Herr Sommer kam dazu.\n", profile)
     assert "Sommer" not in (tmp_path / "a.txt").read_text(encoding="utf-8")
     assert not profile.whitelist
+
+
+@pytest.mark.parametrize("content", [b'{"words": null}', b'{"words": "Zaun"}', b'{"words": [1]}'])
+def test_a_wrong_words_entry_is_explained_and_not_overwritten(tmp_path: Path, monkeypatch, capsys, content):
+    monkeypatch.setenv("ANONYMIZER_HOME", str(tmp_path))
+    words = tmp_path / "anonymizer_whitelist.json"
+    words.write_bytes(content)
+    assert core.main(["not-a-name", "Verlauf"]) == 1
+    assert "nicht lesbar" in capsys.readouterr().err
+    assert words.read_bytes() == content and core._shared_words() == []
+
+
+def test_parallel_runs_keep_every_word(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ANONYMIZER_HOME", str(tmp_path))
+    words = [f"Wort{letter}" for letter in "abcdefghijklmnopqrst"]
+    with ThreadPoolExecutor(len(words)) as pool:
+        list(pool.map(lambda word: mark_not_a_name([word]), words))
+    assert core._shared_words() == words
+
+
+def test_a_removed_part_never_joins_its_neighbors(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(core, "detect_person_names_ner", lambda text, *a, **k: ["Von Zwetschgenbaum Kenntnis"])
+    monkeypatch.setattr(core, "_confirmed_names", lambda names, source: [])
+    listed = [e.word for e in review(tmp_path / "a.txt", "Von Zwetschgenbaum Kenntnis erhalten.\n")]
+    assert "Von Kenntnis" not in listed and {"Von", "Kenntnis"} <= set(listed), listed
