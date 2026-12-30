@@ -22,11 +22,13 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import tempfile
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, reduce
+from operator import xor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
@@ -2297,12 +2299,27 @@ def _validate_archive(path: Path) -> List[zipfile.ZipInfo]:
         return infos
 
 
-# Bilder, die durch eine leere Fläche ersetzt werden können. Andere Medien (EMF, WMF, TIFF,
-# HD-Foto, Video) bleiben gesperrt.
-_BLANKABLE_MEDIA = re.compile(r"(?:word|xl)/media/image\d*\.((?i:png|jpe?g|gif|bmp|svg))")
+# Bilder, die durch eine leere Fläche ersetzt werden können. Andere Medien (HD-Foto, Video, Ton)
+# bleiben gesperrt.
+_BLANKABLE_MEDIA = re.compile(r"(?:word|xl)/media/image\d*\.((?i:png|jpe?g|gif|bmp|svg|emf|wmf|tiff?))")
 _BLANK_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4zwAAAgEBADK6K5IAAAAASUVORK5CYII=")
 _BLANK_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+# EMF, WMF und TIFF bekommen ein leeres Bild im eigenen Format, damit Endung und Inhalt zusammenpassen.
+# EMF: Kopf (Rahmen 1 x 1 mm) und Ende-Satz, sonst nichts
+_BLANK_EMF = (struct.pack("<II4i4iIIIIHHIII2i2i", 1, 88, 0, 0, 0, 0, 0, 0, 100, 100, 0x464D4520, 0x10000, 108, 2,
+                          1, 0, 0, 0, 0, 1920, 1080, 508, 286) + struct.pack("<5I", 14, 20, 0, 16, 20))
+# WMF: platzierbarer Kopf mit Prüfsumme, Standardkopf, Ende-Satz
+_WMF_PLACEABLE = struct.pack("<IH4hHI", 0x9AC6CDD7, 0, 0, 0, 1, 1, 1440, 0)
+_BLANK_WMF = (_WMF_PLACEABLE
+              + struct.pack("<H", reduce(xor, struct.unpack("<10H", _WMF_PLACEABLE)))
+              + struct.pack("<HHHIHIH", 1, 9, 0x300, 12, 0, 3, 0) + struct.pack("<IH", 3, 0))
+# TIFF: ein weißes Pixel, acht Angaben (Breite, Höhe, Tiefe, Kompression, Farbraum, Lage, Zeilen, Länge)
+_BLANK_TIFF = (b"II*\0" + struct.pack("<IH", 8, 8)
+               + b"".join(struct.pack("<HHII", tag, 4, 1, value) for tag, value in (
+                   (256, 1), (257, 1), (258, 8), (259, 1), (262, 1), (273, 110), (278, 1), (279, 1)))
+               + struct.pack("<I", 0) + b"\xff")
+_BLANKS = {"svg": _BLANK_SVG, "emf": _BLANK_EMF, "wmf": _BLANK_WMF, "tif": _BLANK_TIFF, "tiff": _BLANK_TIFF}
 # Bildbeschreibung (Alternativtext, Dateiname) an Zeichnungs- und VML-Elementen
 _PICTURE_TAG = re.compile(
     rb"""<(?:[\w-]+:)?(?:docPr|cNvPr|shape|rect|imagedata|hlinkClick|hlinkHover)\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
@@ -2344,7 +2361,7 @@ def _blank_package_images(path: Path, trusted_media_hashes: Optional[FrozenSet[s
             match = _BLANKABLE_MEDIA.fullmatch(info.filename)
             if match and not (trusted_media_hashes and hashlib.sha256(
                     archive.read(info)).hexdigest() in trusted_media_hashes):
-                blank[info.filename] = _BLANK_SVG if match.group(1).lower() == "svg" else _BLANK_PNG
+                blank[info.filename] = _BLANKS.get(match.group(1).lower(), _BLANK_PNG)
     if not blank:
         return 0
 
