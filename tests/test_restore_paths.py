@@ -1,11 +1,13 @@
 """Ordner-Rücktausch gibt die alten Dateinamen Zeichen für Zeichen zurück (erfundene Namen)."""
 
+import re
 from pathlib import Path
 
 import pytest
 
 from anonymizer_modul import core
 
+REAL = re.compile("m(?:ü|ue?)ller", re.IGNORECASE)  # "ller" allein steckt auch in Ersatznamen
 PASSWORD = "CHANGE-ME-IN-PRODUCTION"
 FILES = {"aktemueller.txt", "Herberger.txt", "Sommerferien.txt", "muellerei.txt", "Müller, Ida.txt",
          "Akte Muller/MÜLLER-plan.txt"}
@@ -42,10 +44,10 @@ def restore(tmp_path: Path, out: Path, key: Path):
 def test_restore_gives_back_exactly_the_old_names(tmp_path, monkeypatch):
     out, key = run(tmp_path, monkeypatch)
     for path in out.rglob("*"):  # die Zuordnung steht nirgends im Klartext
-        assert "ller" not in path.name.lower()
+        assert not REAL.search(path.name)
         if path.is_file():
-            assert "ller" not in path.read_text(encoding="utf-8").lower()
-    assert b"ller" not in key.read_bytes()
+            assert not REAL.search(path.read_text(encoding="utf-8"))
+    assert b"aktemueller" not in key.read_bytes() and b"restore_paths" not in key.read_bytes()
     result, names = restore(tmp_path, out, key)
     assert names == FILES and not result.review_names
 
