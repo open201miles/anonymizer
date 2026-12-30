@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Behoben
+- Der eigene Nachname in Großbuchstaben blieb stehen oder ließ die Datei ablehnen, wenn er auch ein gewöhnliches Wort
+  ist („KOCH, Ottilie“). Er wird wieder ersetzt, auch als freistehendes Wort in Großbuchstaben.
 - Weiches Trennzeichen und Zeichen ohne Breite mitten im Namen ließen ihn stehen. Für den Abgleich zählen sie nicht mehr;
   nach dem Rücktausch steht der Name ohne sie da, der übrige Text bleibt zeichengenau.
 - DOCX: Eine über mehrere Läufe geteilte Feldanweisung mit einem Namen blieb unbemerkt; die Rest-Prüfung liest sie am Stück.
