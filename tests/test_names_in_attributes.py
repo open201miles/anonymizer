@@ -186,3 +186,131 @@ def test_a_newer_key_is_refused(tmp_path: Path, monkeypatch):
     monkeypatch.undo()
     with pytest.raises(ValueError, match="neueren Fassung"):
         core.decrypt_key_file(str(tmp_path / "neu.enc"), "laenger-als-zwoelf")
+
+
+def workbook(path: Path, title: str, defined: str):
+    openpyxl = pytest.importorskip("openpyxl")
+    from openpyxl.workbook.defined_name import DefinedName
+
+    book = openpyxl.Workbook()
+    book.active.title = title
+    book.create_sheet("Summe")["A1"] = f"='{title}'!A1&{defined}"
+    book.defined_names[defined] = DefinedName(defined, attr_text=f"'{title}'!$A$1")
+    book.save(path)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_renamed_and_resaved_file_comes_back_exactly(tmp_path: Path, monkeypatch, folder):
+    openpyxl = pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    monkeypatch.setenv("ANONYMIZER_KEYS_DIR", str(tmp_path / "keys"))
+    (tmp_path / "q").mkdir()
+    workbook(tmp_path / "q" / "liste.xlsx", "Akte Zwetschgenbaum", "Zahl_Zwetschgenbaum")
+    workbook(tmp_path / "q" / "plan.xlsx", "Quirin Zwetschgenbaum", "Plan_Zwetschgenbaum")
+    before = identifiers_of(tmp_path / "q" / "liste.xlsx")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    out, key = tmp_path / "out", tmp_path / "k.enc"
+    if folder:
+        result = anonymizer.anonymize_folder(str(tmp_path / "q"), profile, "CHANGE-ME-IN-PRODUCTION",
+                                             output_folder=str(out))
+        assert not result.errors and not profile.key_unsaved, result.errors
+        key = core.get_key_path(profile.client_id)
+    else:
+        out.mkdir()
+        (out / "liste.xlsx").write_bytes((tmp_path / "q" / "liste.xlsx").read_bytes())
+        assert anonymizer.anonymize_file(str(out / "liste.xlsx"), profile)[0] and profile.key_unsaved
+        core.encrypt_key_file(profile, str(key), "CHANGE-ME-IN-PRODUCTION")
+        assert not profile.key_unsaved
+    renamed = out / "von der KI zurueck.xlsx"
+    openpyxl.load_workbook(out / "liste.xlsx").save(renamed)
+    (out / "liste.xlsx").unlink()
+    back = core.DocumentDeanonymizer()
+    if folder:
+        result = back.deanonymize_folder(str(out), str(key), "CHANGE-ME-IN-PRODUCTION", str(tmp_path / "zurueck"))
+        assert not result.errors and not result.unrestored and result.review_names, (result.errors, result.unrestored)
+        restored = tmp_path / "zurueck" / renamed.name
+    else:
+        assert back.deanonymize_file(str(renamed), core.decrypt_key_file(str(key), "CHANGE-ME-IN-PRODUCTION"))[0]
+        assert back.unrestored == 0
+        restored = renamed
+    assert identifiers_of(restored) == before
+
+
+@pytest.mark.parametrize("name", ["liste.xlsx", "anders.xlsx"])
+def test_a_key_saved_too_early_is_reported(tmp_path: Path, name):
+    pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    path = tmp_path / "liste.xlsx"
+    workbook(path, "Akte Zwetschgenbaum", "Zahl_Zwetschgenbaum")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    core.encrypt_key_file(profile, str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION")
+    assert anonymizer.anonymize_file(str(path), profile)[0]
+    path = path.rename(tmp_path / name)
+    back = core.DocumentDeanonymizer()
+    assert back.deanonymize_file(str(path), core.decrypt_key_file(str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION"))[0]
+    titles = identifiers_of(path)
+    assert back.unrestored >= 1 or titles[0][0] == "Akte Zwetschgenbaum", (back.unrestored, titles)
+
+
+def test_contradicting_entries_are_reported_not_guessed():
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(NAME, "01.02.2016")
+    profile.restore = {"a.xlsx": {"sheets": {"Blatt Neu": "Eins"}}, "b.xlsx": {"sheets": {"Blatt Neu": "Zwei"}}}
+    for name in ("a.xlsx", "b.xlsx", "c.xlsx"):  # auch der Dateiname entscheidet nicht
+        found, lost = core._restore_entry(profile, name, {("sheets", "Blatt Neu")})
+        assert not found and lost == {("sheets", "Blatt Neu")}
+
+
+SHORTENED = "Zwetschgenbaum Förderziele Verlauf "
+
+
+@pytest.mark.parametrize("case", ["swapped", "other_gone", "sheet_gone", "two_runs"])
+def test_shortened_sheet_names_stay_unambiguous(tmp_path: Path, case):
+    openpyxl = pytest.importorskip("openpyxl")
+    pytest.importorskip("cryptography")
+    anonymizer = core.DocumentAnonymizer(require_ner=False)
+    profile = anonymizer.create_profile(NAME, "01.02.2016")
+    paths = []
+    for name, year in (("a.xlsx", "2023"), ("b.xlsx", "2024")):
+        book = openpyxl.Workbook()
+        book.active.title = SHORTENED[:26] + year
+        book.create_sheet("Zwetschgenbaum " + name[0])
+        book.save(tmp_path / name)
+        ok, _count, out = anonymizer.anonymize_file_with_output(str(tmp_path / name), profile)
+        assert ok
+        paths.append(out)
+        if case == "two_runs":  # der Schlüssel wird dazwischen gespeichert und neu geladen
+            core.encrypt_key_file(profile, str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION")
+            profile = core.decrypt_key_file(str(tmp_path / "k.enc"), "CHANGE-ME-IN-PRODUCTION")
+    titles = [openpyxl.load_workbook(p).sheetnames[0] for p in paths]
+    assert titles[0] != titles[1], titles
+    a, b = paths
+    if case == "sheet_gone":
+        book = openpyxl.load_workbook(a)
+        del book[book.sheetnames[1]]
+        book.save(a)
+    if case == "swapped":
+        a.rename(tmp_path / "x"), b.rename(a), (tmp_path / "x").rename(b)
+        expected, path = "2024", a
+    else:
+        b.unlink()
+        a.rename(b)
+        expected, path = "2023", b
+    back = core.DocumentDeanonymizer()
+    assert back.deanonymize_file(str(path), profile)[0]
+    assert openpyxl.load_workbook(path).sheetnames[0].endswith(expected)
+    assert back.unrestored == (1 if case == "sheet_gone" else 0)
+
+
+def test_a_shortened_replacement_without_entry_is_reported(tmp_path: Path):
+    openpyxl = pytest.importorskip("openpyxl")
+    profile = core.DocumentAnonymizer(require_ner=False).create_profile(NAME, "01.02.2016")
+    cover = profile.mappings["names"]["Zwetschgenbaum"]
+    book = openpyxl.Workbook()
+    book.active.title = ("Verlauf und Ziele zu " + " " * 20)[:31 - 5] + cover[:5]
+    book.save(tmp_path / "a.xlsx")
+    back = core.DocumentDeanonymizer()
+    assert back.deanonymize_file(str(tmp_path / "a.xlsx"), profile)[0]
+    assert back.unrestored == 1
+
