@@ -2083,11 +2083,15 @@ def _find_sensitive_emails(text: str, known_names: Iterable[str], whitelist: Ite
         if email.casefold() in allowed or domain in allowed:
             continue
         # Institutionsadresse: Das erste DNS-Label der Domain bezeichnet die
-        # Einrichtung ("amt", "jugendamt", "firma"), nicht eine Person. Ein
-        # Namensvergleich im Lokalteil ("max.mustermann@amt.example") wuerde
-        # hier fälschlich eine Person vermuten -- die Adresse bleibt erhalten.
+        # Einrichtung ("amt", "jugendamt", "firma").
         first_domain_label = domain.split(".")[0]
         if first_domain_label in _OFFICIAL_EMAIL_DOMAIN_LABELS:
+            # Funktionsadressen (info@, poststelle@) bleiben; steht ein eingetragener Name davor, nicht.
+            words = re.findall(r"[a-z]+", normalize(local))
+            parts = trusted_parts - _NOT_A_NAME_PART
+            if email not in found and (parts.intersection(words) or any(
+                    len(part) >= 4 and part in "".join(words) for part in parts)):
+                found.append(email)
             continue
         local_parts = re.findall(r"[a-z]+", normalize(local))
         compact = "".join(local_parts)
@@ -2470,6 +2474,49 @@ def _sanitize_ooxml_package(path: Path, replacements: List[Tuple[str, str]]) -> 
     finally:
         temp_path.unlink(missing_ok=True)
     return count
+
+
+_NOT_A_NAME_PART = frozenset({"frau", "herr", "dr", "prof", "med", "von", "van", "der", "den", "zu"})
+# Grenze eines Namens im Dateinamen: alles ausser Buchstaben ("_", "-", ".", Ziffern) und der Wechsel klein -> gross
+_CAMEL = r"(?-i:(?<=[a-zäöüß])(?=[A-ZÄÖÜ]))"
+
+
+def _replace_names_in_filename(name: str, profile: AnonymProfile) -> str:
+    """Eingetragene Namen in einem Datei- oder Ordnernamen ersetzen: ohne Gross-/Kleinschreibung, auch ae/oe/ue/ss."""
+    def spelling(word: str) -> str:
+        pattern = re.escape(word.lower())
+        for umlaut, written in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+            pattern = re.sub(f"{umlaut}|{written}", f"(?:{umlaut}|{written})", pattern)
+        return pattern
+
+    forms: Dict[str, str] = {}
+    for old, new in profile.mappings.get("names", {}).items():
+        words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", old))
+        parts = [word for word in words if len(word) >= 3 and word.lower() not in _NOT_A_NAME_PART]
+        if words:
+            forms[r"[\W\d_]*".join(map(spelling, words))] = new
+        for part in parts if len(words) > 1 else []:
+            forms.setdefault(spelling(part), new)
+
+    name = unicodedata.normalize("NFC", name)
+    held: List[str] = []
+
+    def hold(new: str) -> str:
+        held.append(re.sub(r'[\\/:*?"<>|]', "-", new))
+        return f"\0{len(held) - 1}\0"
+
+    for form, new in sorted(forms.items(), key=lambda item: len(item[0]), reverse=True):
+        pattern = rf"(?:(?<![^\W\d_])|{_CAMEL})(?:{form})(?=s?(?:(?![^\W\d_])|{_CAMEL}))"
+        name = re.sub(pattern, lambda match, new=new: hold(new), name, flags=re.IGNORECASE)
+    return re.sub("\0(\\d+)\0", lambda match: held[int(match.group(1))], name)
+
+
+def _safe_file_name(name: str, profile: AnonymProfile) -> str:
+    """Dateiname ohne eingetragene Namen; die Endung bleibt."""
+    path = Path(unicodedata.normalize("NFC", name))
+    stem = _replace_names_in_filename(path.stem, profile)
+    safe = _replace_mapped_text(stem + path.suffix, _collect_replacements(profile))[0]
+    return name if safe == path.name else safe  # ohne Fund bleibt die Schreibweise der Platte
 
 
 def _anonymize_relative_path(relative_path: Path, profile: AnonymProfile) -> Path:
@@ -4168,14 +4215,22 @@ class DocumentAnonymizer:
         gleichnamige .txt; den dabei tatsaechlich entstandenen Pfad liefert
         anonymize_file_with_output().
         """
-        success, count, _output = self.anonymize_file_with_output(filepath, profile)
+        name = Path(filepath).name
+        if _safe_file_name(name, profile) != name:
+            # Der Rückgabewert trägt keinen neuen Pfad: anonymize_file_with_output benennt um.
+            self.rejection_reason = "Der Dateiname enthält noch einen Namen"
+            return False, 0
+        success, count, _output = self.anonymize_file_with_output(filepath, profile, rename=False)
         return success, count
 
     def anonymize_file_with_output(
-        self, filepath: str, profile: AnonymProfile
+        self, filepath: str, profile: AnonymProfile, *, rename: bool = True
     ) -> Tuple[bool, int, Optional[Path]]:
         """
         Wie anonymize_file, liefert zusätzlich den verbindlichen Ausgabepfad.
+
+        Steht ein eingetragener Name im Dateinamen, bekommt die Ausgabe den Ersatznamen und die Eingabe
+        entfällt. Der zurückgegebene Pfad zählt.
 
         .doc, .msg und .pdf werden zu <name>.txt bzw. <name>.pdf.txt. Bearbeitet wird eine Kopie; erst ein
         vollständig geprüftes Ergebnis ersetzt die Eingabe. Bei einem Fehlschlag bleibt sie unverändert.
@@ -4188,10 +4243,6 @@ class DocumentAnonymizer:
         source = Path(filepath)
         if source.suffix.lower() not in SUPPORTED_SUFFIXES:
             return False, 0, None
-        if _residual_originals(source.name, _collect_replacements(profile)):
-            # Ein identifizierender Dateiname wird nicht als Erfolg ausgegeben (anonymize_folder benennt um).
-            self.rejection_reason = "Der Dateiname enthält noch einen Namen"
-            return False, 0, None
         try:
             source = _validate_regular_input(source)
         except (OSError, ValueError):
@@ -4201,17 +4252,19 @@ class DocumentAnonymizer:
             print(f"[WARN] Datei abgelehnt: {reason}")  # ohne Dateinamen, der kann identifizieren
             self.rejection_reason = reason
             return False, 0, None
-        return self._on_copy(source, profile, self._anonymize_work_copy)
+        return self._on_copy(source, profile, self._anonymize_work_copy,
+                             rename=(lambda name: _safe_file_name(name, profile)) if rename else None)
 
     @staticmethod
-    def _on_copy(source: Path, profile: AnonymProfile, process) -> Tuple[bool, int, Optional[Path]]:
+    def _on_copy(source: Path, profile: AnonymProfile, process, rename=None) -> Tuple[bool, int, Optional[Path]]:
         with tempfile.TemporaryDirectory(prefix="anonymizer_work_") as temp_dir:
             work = Path(temp_dir).resolve() / source.name
             shutil.copyfile(source, work)
             success, count, output = process(str(work), profile)
             if not success or output is None or not Path(output).is_file():
                 return False, 0, None
-            final = source if Path(output) == work else source.with_name(Path(output).name)
+            final_name = rename(Path(output).name) if rename else Path(output).name
+            final = source if final_name == source.name else source.with_name(final_name)
             _reject_symlink(final, allow_missing_leaf=True)
             if final != source and final.exists():
                 raise FileExistsError(f"Konvertierungsziel existiert bereits: {final.name}")
@@ -4370,7 +4423,8 @@ class DocumentAnonymizer:
             raise ValueError("Source folder must be an existing directory")
         source_root = src.resolve(strict=True)
         destination = dest.expanduser().resolve(strict=False)
-        if _residual_originals(str(destination), _collect_replacements(profile)):
+        if (_residual_originals(str(destination), _collect_replacements(profile))
+                or _replace_names_in_filename(str(destination), profile) != unicodedata.normalize("NFC", str(destination))):
             raise ValueError("Destination path contains a mapped identity")
         if destination == source_root or _is_relative_to(destination, source_root):
             raise ValueError("Destination must be outside the source tree")
@@ -4435,7 +4489,10 @@ class DocumentAnonymizer:
                     result.errors.append(f"file-{index}: unsupported format")
                     continue
                 try:
-                    rel = _anonymize_relative_path(filepath.relative_to(source_root), profile)
+                    relative = filepath.relative_to(source_root)
+                    safe = Path(*(_replace_names_in_filename(part, profile) for part in relative.parts[:-1]),
+                                _safe_file_name(relative.name, profile))
+                    rel = _anonymize_relative_path(safe, profile)
                     staged = staging / rel
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     claim_output_name(claimed, staged, filepath, check_disk=True)

@@ -214,7 +214,7 @@ sequenceDiagram
 ## Security Contract
 
 - `anonymize_folder()` publishes either a fully verified target tree or nothing at all (`All-or-Nothing`). Unsupported files, parser failures, symbolic links, naming collisions, and leftover residue halt publication.
-- Relative folder and file names are pseudonymized. The single-file API rejects identifying filenames because its return value does not transport a new path; for such tasks, the folder workflow is required.
+- Relative folder and file names are pseudonymized. `anonymize_file_with_output` renames such a file and returns the new path; `anonymize_file` rejects it because its return value does not transport a path. In file names `_`, `-`, `.`, digits and a change from lower to upper case count as word boundaries, case is ignored and umlauts also match ae/oe/ue/ss. A name written without such a boundary (`aktekranewitter`) is not found. E-mail addresses at `amt.`, `jugendamt.` and `firma.` domains are replaced when an entered name or part of it stands before the `@`.
 - Keyfiles are authenticated and encrypted with Fernet; the key is derived via PBKDF2-HMAC-SHA256 (480,000 iterations) from a passphrase. Storage and ENV overrides within known cloud synchronization paths are actively rejected.
 - Deanonymized plaintext folders must not be written to known cloud sync paths.
 - Automatic person name recognition operates fail-closed by default: if spaCy or configured language models are missing, the scan terminates. A reduced mode must be explicitly opted into with `require_ner=False`.
