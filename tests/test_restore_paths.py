@@ -74,6 +74,7 @@ def test_old_keys_without_paths_behave_as_before(tmp_path, monkeypatch):
     out, key = run(tmp_path, monkeypatch, {"notiz.txt"})
     profile = core.decrypt_key_file(str(key), PASSWORD)
     profile.restore = {}
+    key.unlink()  # ein alter Schlüssel, nicht der neue ohne Zuordnung darüber
     core.encrypt_key_file(profile, str(key), PASSWORD)
     result, names = restore(tmp_path, out, key)
     assert names == {"notiz.txt"} and not result.review_names

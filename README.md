@@ -227,6 +227,7 @@ sequenceDiagram
 - What still needs a look is listed in `AnonymResult.review_list` (word, context, place, reason, count); `anonymize --review-list` prints it. The list contains real names: show it locally, never store it next to the output or log it.
 - The list is ranked (`likely`): probable names first, probable ordinary words after them. `mark_not_a_name(words, profile)` remembers "not a name" for one case (save the key again); without `profile`, or `anonymizer not-a-name Word`, for all cases. This only sorts: the entry moves to the second stage; nothing is excluded from replacing and nothing leaves the list. A title, first name or replaced name next to the word wins.
 - Limit: a person who is not registered and whose surname looks like an ordinary word can stay in the text without being listed (invented example: "Amara Gruppe"). Register every known person.
+- `anonymizer deanonymize` exits with 0 when done, 3 when the output was published but some files were not taken over, 1 when nothing was published. The list of files not taken over can contain real names.
 
 ---
 
